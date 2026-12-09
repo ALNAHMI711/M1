@@ -138,7 +138,7 @@ def _quote(client: Any, symbol: str) -> tuple[Decimal, Decimal]:
 
 def evaluate_testnet_order(
     client: Any, *, client_order_id: str, symbol: str, quantity: Any, price: Any,
-    stop_loss: Any, take_profit: Any, score: int, max_notional: Any,
+    stop_loss: Any, take_profit: Any, score: float, max_notional: Any,
 ) -> RiskDecision:
     """Decide one BUY limit order. Call only after its intent is persisted.
 
@@ -172,7 +172,8 @@ def evaluate_testnet_order(
     market = notional + sum(h["quantity"] * h["price"] for h in held)
 
     base = evaluate_trade_risk(RiskInput(
-        score=score,
+        # Signals carry a float score; rounding down never lifts it over the bar.
+        score=int(score) if isinstance(score, float) and 0 <= score <= 100 else score,
         reward_risk=(target - entry) / (entry - stop),
         spread_bps=(ask - bid) / ((ask + bid) / 2) * 10000,
         # A limit order cannot fill above its price: that is the worst slippage.

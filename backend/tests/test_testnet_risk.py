@@ -127,3 +127,9 @@ def test_changing_limits_requires_new_activation():
     with store.connection() as c:
         row = c.execute("SELECT enabled,manual_approval FROM app_settings").fetchone()
     assert tuple(row) == (0, 0)
+
+
+@pytest.mark.parametrize("score,allowed", [(92.0, True), (85.0, True), (84.9, False), (float("nan"), False)])
+def test_float_scores_from_signals(score, allowed):
+    configure_risk_limits()
+    assert decide(score=score).allowed is allowed
