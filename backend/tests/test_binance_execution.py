@@ -11,6 +11,9 @@ class FakeBinanceClient:
     def __init__(self, config):
         assert config.base_url == main.BinanceSpotConfig.from_env(testnet=True).base_url
 
+    def book_ticker(self, *, symbol):
+        return {"symbol": symbol, "bidPrice": "99.9", "askPrice": "100"}
+
     def order_test(self, **kwargs):
         return {"validated": True, "symbol": kwargs["symbol"], "side": kwargs["side"]}
 
@@ -48,6 +51,8 @@ def enable_admin_testnet_settings():
         from app.store import connection
         from app.testnet_settings import apply_migrations
         apply_migrations()
+        from risk_fixtures import configure_risk_limits
+        configure_risk_limits()
         with connection() as conn:
             conn.execute(
                 "UPDATE app_settings SET enabled=1, credentials_test_passed=1, "
