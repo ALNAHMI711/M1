@@ -486,3 +486,24 @@ def test_order_submit_accepts_complete_mocked_account_and_filter_checks_before_r
     assert response.json()["submitted"] is True
     order = get_execution_order("phase6-valid")
     assert order["status"] == "NEW"
+
+
+def test_order_submit_retry_returns_state_without_new_exchange_call(client, monkeypatch, enable_admin_testnet_settings):
+    from app.testnet_settings import save_credentials
+    monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
+    save_credentials(api_key="synthetic-submit-key", api_secret="synthetic-submit-secret", actor="test-admin")
+    enable_admin_testnet_settings()
+    calls = []
+    def preflight(self, **kwargs):
+        calls.append(kwargs)
+        return {"deferred_checks": [], "account_and_asset_filters_verified": True}
+    monkeypatch.setattr(FakeBinanceClient, "order_submission_preflight", preflight)
+    headers = {"Authorization": f"Bearer {login(client)}"}
+    body = {"signal": signal(), "order_type": "LIMIT", "quantity": "0.1",
+            "price": "100", "time_in_force": "GTC", "client_order_id": "retry-001"}
+    assert client.post("/v1/binance/spot/order-submit", headers=headers, json=body).status_code == 200
+    seen = len(calls)
+    retry = client.post("/v1/binance/spot/order-submit", headers=headers, json=body)
+    assert retry.status_code == 200
+    assert retry.json()["submitted"] is False and retry.json()["accepted"] is True
+    assert len(calls) == seen
