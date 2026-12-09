@@ -11,6 +11,9 @@ class FakeBinanceClient:
     def __init__(self, config):
         assert config.base_url == main.BinanceSpotConfig.from_env(testnet=True).base_url
 
+    def book_ticker(self, *, symbol):
+        return {"symbol": symbol, "bidPrice": "99.9", "askPrice": "100"}
+
     def order_test(self, **kwargs):
         return {"validated": True, "symbol": kwargs["symbol"], "side": kwargs["side"]}
 
@@ -48,6 +51,8 @@ def enable_admin_testnet_settings():
         from app.store import connection
         from app.testnet_settings import apply_migrations
         apply_migrations()
+        from risk_fixtures import configure_risk_limits
+        configure_risk_limits()
         with connection() as conn:
             conn.execute(
                 "UPDATE app_settings SET enabled=1, credentials_test_passed=1, "
@@ -486,3 +491,24 @@ def test_order_submit_accepts_complete_mocked_account_and_filter_checks_before_r
     assert response.json()["submitted"] is True
     order = get_execution_order("phase6-valid")
     assert order["status"] == "NEW"
+
+
+def test_order_submit_retry_returns_state_without_new_exchange_call(client, monkeypatch, enable_admin_testnet_settings):
+    from app.testnet_settings import save_credentials
+    monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
+    save_credentials(api_key="synthetic-submit-key", api_secret="synthetic-submit-secret", actor="test-admin")
+    enable_admin_testnet_settings()
+    calls = []
+    def preflight(self, **kwargs):
+        calls.append(kwargs)
+        return {"deferred_checks": [], "account_and_asset_filters_verified": True}
+    monkeypatch.setattr(FakeBinanceClient, "order_submission_preflight", preflight)
+    headers = {"Authorization": f"Bearer {login(client)}"}
+    body = {"signal": signal(), "order_type": "LIMIT", "quantity": "0.1",
+            "price": "100", "time_in_force": "GTC", "client_order_id": "retry-001"}
+    assert client.post("/v1/binance/spot/order-submit", headers=headers, json=body).status_code == 200
+    seen = len(calls)
+    retry = client.post("/v1/binance/spot/order-submit", headers=headers, json=body)
+    assert retry.status_code == 200
+    assert retry.json()["submitted"] is False and retry.json()["accepted"] is True
+    assert len(calls) == seen
