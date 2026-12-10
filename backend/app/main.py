@@ -16,18 +16,13 @@ from .binance_spot import BinanceAPIError, BinanceSpotClient, BinanceSpotConfig
 from .recovery import recover_spot_orders
 from .store import (
     record_signal, recent_execution_audit, record_execution_audit,
-    reserve_spot_testnet_order_intent,
-    get_execution_order,
-    order_acceptance,
-    reject_unsent_spot_testnet_order,
 )
 from .telegram import parse_telegram_signal
 from .operations import check_database, kill_switch_active, set_kill_switch
 from .http_safety import HTTPSafetyMiddleware
-from .paper import PaperOrder, PaperError, paper_account, submit_paper_order, paper_ledger_csv
+from .paper import PaperOrder, PaperError, paper_account, paper_ledger_csv
 from .spot_filters import SpotFilterError
-from .order_idempotency import order_request_fingerprint
-from .testnet_submission import SpotTestnetSubmissionError, submit_reserved_spot_testnet_order
+from . import execution_gateway
 
 app = FastAPI(title="ALNAHMI M1 Trading Control Plane", version="0.8.0")
 app.add_middleware(HTTPSafetyMiddleware)
@@ -209,7 +204,7 @@ def get_paper_account(user=Security(current_user, scopes=["paper:read"])):
 @app.post("/v1/paper/orders")
 def paper_order(order: PaperOrder, user=Security(current_user, scopes=["paper:write"])):
     try:
-        return submit_paper_order(user.username, order)
+        return execution_gateway.submit_paper(user.username, order)
     except PaperError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"accepted": False, "reason": exc.reason}) from exc
 
@@ -287,131 +282,19 @@ def binance_spot_order_test(
             "production_readiness": False}
 
 
-def _duplicate_order_response(order: dict) -> dict:
-    return {
-        "accepted": order_acceptance(order["status"]), "submitted": False,
-        "mode": "TESTNET", "market": "SPOT", "status": order["status"],
-        "reason": "duplicate_intent_not_resubmitted", "live_enabled": False,
-    }
-
-
 @app.post("/v1/binance/spot/order-submit")
 def binance_spot_order_submit(
     request: BinanceSpotOrderTest,
     user=Security(current_user, scopes=["control:write"]),
 ):
-    """Submit one idempotently reserved Spot order to Testnet only.
-
-    Disabled by default. Current preflight intentionally blocks any unresolved
-    reference-price or account/asset validation. No LIVE route is provided.
-    """
-    if os.getenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "false").lower() != "true":
-        raise HTTPException(status_code=503, detail="testnet_order_submission_disabled")
-    # Encrypted admin settings are authoritative; owner review is required
-    # before activation. Environment flags alone can never enable order placement.
-    from .testnet_settings import get_settings, load_credentials_for_testnet
-    admin_settings = get_settings()
-    if not admin_settings["enabled"] or not admin_settings["manual_approval"] or not admin_settings["credentials_test_passed"]:
-        raise HTTPException(status_code=503, detail="testnet_admin_settings_disabled")
-    if request.signal.mode != "TESTNET":
-        raise HTTPException(status_code=400, detail="testnet_mode_required")
-    if request.signal.side != "LONG" or request.order_type != "LIMIT":
-        raise HTTPException(status_code=422, detail="only_limit_buy_testnet_orders_are_enabled")
-    if not request.client_order_id:
-        raise HTTPException(status_code=422, detail="client_order_id_required")
-    payload = {
-        "client_order_id": request.client_order_id,
-        "signal_id": request.signal.signal_id,
-        "symbol": request.signal.symbol,
-        "side": "BUY",
-        "mode": "TESTNET",
-        "market": "SPOT",
-        "order_type": request.order_type,
-        "quantity": request.quantity,
-        "price": request.price,
-        "time_in_force": request.time_in_force,
-        "signal": request.signal.model_dump(mode="json"),
-    }
-    fingerprint = order_request_fingerprint(payload)
-    existing = get_execution_order(request.client_order_id)
-    if existing is not None:
-        if existing["request_fingerprint"] != fingerprint:
-            raise HTTPException(status_code=409, detail="client_order_id_conflict")
-        return _duplicate_order_response(existing)
-    accepted, reasons = risk_check(request.signal)
-    if not accepted:
-        raise HTTPException(status_code=422, detail={"accepted": False, "reasons": reasons})
-    allowlist = set(admin_settings["allowed_symbols"])
+    """Submit one Spot order to Testnet through the execution gateway."""
     try:
-        maximum_notional = Decimal(admin_settings["max_order_notional"])
-        daily_limit = Decimal(admin_settings["max_daily_notional"])
-        order_notional = Decimal(request.quantity) * Decimal(str(request.price))
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="testnet_order_limits_invalid") from exc
-    if request.signal.symbol not in allowlist:
-        raise HTTPException(status_code=422, detail="testnet_symbol_not_allowlisted")
-    if not maximum_notional.is_finite() or maximum_notional <= 0 or order_notional > maximum_notional:
-        raise HTTPException(status_code=422, detail="testnet_order_notional_limit")
-    side = "BUY"
-    try:
-        stored_api_key, stored_api_secret = load_credentials_for_testnet()
-    except RuntimeError:
-        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured") from None
-    config = BinanceSpotConfig(api_key=stored_api_key, api_secret=stored_api_secret, base_url="https://testnet.binance.vision")
-    if not config.api_key or not config.api_secret:
-        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured")
-    client = BinanceSpotClient(config)
-    try:
-        report = client.order_submission_preflight(
-            symbol=request.signal.symbol, side=side, order_type=request.order_type,
-            quantity=request.quantity, price=request.price,
-            time_in_force=request.time_in_force,
+        return execution_gateway.submit_testnet_order(
+            request, actor=user.username, risk_check=risk_check,
+            client_factory=BinanceSpotClient,
         )
-    except SpotFilterError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except BinanceAPIError as exc:
-        raise HTTPException(status_code=502, detail="testnet_metadata_unavailable") from exc
-    if report.get("deferred_checks") or report.get("account_and_asset_filters_verified") is not True:
-        raise HTTPException(status_code=409, detail="testnet_exchange_validation_incomplete")
-    from .testnet_settings import release_daily_notional, reserve_daily_notional
-    try:
-        daily_reserved = reserve_daily_notional(
-            client_order_id=request.client_order_id, notional=order_notional, daily_limit=daily_limit,
-        )
-    except ValueError:
-        raise HTTPException(status_code=503, detail="testnet_order_limits_invalid") from None
-    if not daily_reserved:
-        raise HTTPException(status_code=422, detail="testnet_daily_notional_limit")
-
-    try:
-        created, order = reserve_spot_testnet_order_intent(
-            client_order_id=request.client_order_id,
-            signal_id=request.signal.signal_id,
-            symbol=request.signal.symbol,
-            side=side,
-            quantity=request.quantity,
-            price=request.price,
-            request_fingerprint=fingerprint,
-            request_payload=payload,
-        )
-    except ValueError as exc:
-        if str(exc) == "signal_already_has_order":
-            release_daily_notional(client_order_id=request.client_order_id)
-            raise HTTPException(status_code=409, detail="signal_already_has_order") from exc
-        raise HTTPException(status_code=409, detail="client_order_id_conflict") from exc
-    if not created:
-        return _duplicate_order_response(order)
-    try:
-        result = submit_reserved_spot_testnet_order(client, request.client_order_id)
-    except SpotTestnetSubmissionError as exc:
-        if reject_unsent_spot_testnet_order(request.client_order_id, reason=str(exc)):
-            release_daily_notional(client_order_id=request.client_order_id)
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {
-        "accepted": order_acceptance(result["status"]), **result, "mode": "TESTNET", "market": "SPOT",
-        "live_enabled": False, "production_readiness": False,
-        "user": user.username,
-    }
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @app.post("/v1/binance/spot/recover")
