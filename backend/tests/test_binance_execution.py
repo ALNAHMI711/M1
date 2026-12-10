@@ -11,6 +11,9 @@ class FakeBinanceClient:
     def __init__(self, config):
         assert config.base_url == main.BinanceSpotConfig.from_env(testnet=True).base_url
 
+    def my_trades(self, *, symbol, order_id):
+        return []
+
     def book_ticker(self, *, symbol):
         return {"symbol": symbol, "bidPrice": "99.9", "askPrice": "100"}
 

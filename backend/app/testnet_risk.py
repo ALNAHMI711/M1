@@ -3,9 +3,9 @@
 Every input comes from the admin limits, the durable order ledger or a fresh
 exchange quote. Anything missing or malformed refuses the order.
 
-Scope: M1 only places Spot BUY orders, so exposure is what M1 itself bought or
-may have bought. "Daily loss" is the current unrealised loss of that exposure
-against its limit prices; M1 has no sell path and so no realised PnL yet.
+Exposure is M1's recorded position (from exchange fills, fees included) plus any
+buy quantity that may still fill. "Daily loss" is today's realised loss plus the
+current unrealised loss of open positions. Holdings made outside M1 are ignored.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any
 from .operations import kill_switch_active
 from .risk_gate import RiskDecision, RiskInput, evaluate_trade_risk
 from .store import connection
+from .testnet_positions import PositionDataError, positions, unsynchronised_orders
 from .testnet_settings import apply_migrations
 
 PERCENT_LIMITS = (
@@ -24,7 +25,8 @@ PERCENT_LIMITS = (
     "max_asset_exposure_pct", "max_market_exposure_pct",
 )
 LIMIT_FIELDS = ("capital_limit", *PERCENT_LIMITS, "max_open_positions")
-_ENDED_EARLY = {"CANCELED", "EXPIRED", "EXPIRED_IN_MATCH"}
+_ENDED = {"FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH"}
+DUST_QUOTE = Decimal("1")
 _HUNDRED = Decimal("100")
 
 
@@ -95,29 +97,53 @@ def set_risk_limits(values: dict[str, Any], *, actor: str) -> dict[str, Any]:
     return stored
 
 
-def _exposures(exclude_client_order_id: str) -> list[dict[str, Any]]:
-    """Quantity that is, or may become, held for every other Testnet order."""
+def _stop_of(order: dict) -> Decimal:
+    error = "open_order_risk_data_incomplete"
+    try:
+        return _positive(json.loads(order["request_payload_json"])["signal"]["stop_loss"], error)
+    except (TypeError, KeyError, ValueError):
+        raise RiskDataError(error) from None
+
+
+def _exposures(exclude_client_order_id: str) -> tuple[list[dict[str, Any]], Decimal]:
+    """Held positions plus unfilled buy quantity, and today's realised loss."""
+    if any(o["client_order_id"] != exclude_client_order_id for o in unsynchronised_orders()):
+        raise RiskDataError("fills_not_synchronized")
+    try:
+        book = positions()
+    except PositionDataError as exc:
+        raise RiskDataError(str(exc)) from None
+    result: list[dict[str, Any]] = []
+    stops: dict[str, Decimal] = {}
     with connection() as c:
-        rows = c.execute(
+        buys = [dict(r) for r in c.execute(
             """SELECT client_order_id,symbol,status,quantity,executed_quantity,price,request_payload_json
-               FROM execution_orders
-               WHERE mode='TESTNET' AND market='SPOT' AND status<>'REJECTED' AND client_order_id<>?""",
+               FROM execution_orders WHERE mode='TESTNET' AND market='SPOT' AND side='BUY'
+               AND status<>'REJECTED' AND client_order_id<>?""",
             (exclude_client_order_id,),
-        ).fetchall()
-    result = []
-    for row in rows:
-        field = "executed_quantity" if row["status"] in _ENDED_EARLY else "quantity"
-        if row["status"] in _ENDED_EARLY and Decimal(row[field]) == 0:
+        )]
+    for row in buys:
+        executed = Decimal(row["executed_quantity"] or "0")
+        remaining = Decimal(0) if row["status"] in _ENDED else Decimal(row["quantity"]) - executed
+        if remaining <= 0 and executed <= 0:
             continue
-        error = "open_order_risk_data_incomplete"
-        quantity = _positive(row[field], error)
-        price = _positive(row["price"], error)
-        try:
-            stop = _positive(json.loads(row["request_payload_json"])["signal"]["stop_loss"], error)
-        except (TypeError, KeyError, ValueError):
-            raise RiskDataError(error) from None
-        result.append({"symbol": row["symbol"], "quantity": quantity, "price": price, "stop": stop})
-    return result
+        stop = _stop_of(row)
+        # The lowest stop among a symbol's buys gives the largest, safest risk.
+        stops[row["symbol"]] = min(stop, stops.get(row["symbol"], stop))
+        if remaining > 0:
+            price = _positive(row["price"], "open_order_risk_data_incomplete")
+            result.append({"symbol": row["symbol"], "quantity": remaining, "cost": remaining * price,
+                           "stop": stop, "held": False})
+    for symbol, position in book.items():
+        quantity, cost = position["quantity"], position["cost"]
+        if cost < DUST_QUOTE:
+            continue
+        if symbol not in stops:
+            raise RiskDataError("open_order_risk_data_incomplete")
+        result.append({"symbol": symbol, "quantity": quantity, "cost": cost,
+                       "stop": stops[symbol], "held": True})
+    realised_today = sum((p["realized_today"] for p in book.values()), Decimal(0))
+    return result, max(-realised_today, Decimal(0))
 
 
 def _quote(client: Any, symbol: str) -> tuple[Decimal, Decimal]:
@@ -156,7 +182,7 @@ def evaluate_testnet_order(
         cap = _positive(max_notional, error)
         if not stop < entry < target:
             raise RiskDataError(error)
-        held = _exposures(client_order_id)
+        held, realised_loss = _exposures(client_order_id)
         quotes = {s: _quote(client, s) for s in sorted({symbol, *(h["symbol"] for h in held)})}
     except (RiskDataError, ValueError) as exc:
         return RiskDecision(False, (str(exc),))
@@ -166,11 +192,13 @@ def evaluate_testnet_order(
     bid, ask = quotes[symbol]
     notional = qty * entry
     trade_risk = qty * (entry - stop)
-    open_risk = trade_risk + sum(h["quantity"] * max(h["price"] - h["stop"], Decimal(0)) for h in held)
-    loss = sum(h["quantity"] * max(h["price"] - quotes[h["symbol"]][0], Decimal(0)) for h in held)
-    asset = notional + sum(h["quantity"] * h["price"] for h in held if h["symbol"] == symbol)
-    market = notional + sum(h["quantity"] * h["price"] for h in held)
-
+    open_risk = trade_risk + sum(max(h["cost"] - h["quantity"] * h["stop"], Decimal(0)) for h in held)
+    unrealised_loss = sum(
+        max(h["cost"] - h["quantity"] * quotes[h["symbol"]][0], Decimal(0)) for h in held if h["held"])
+    loss = realised_loss + unrealised_loss
+    asset = notional + sum(h["cost"] for h in held if h["symbol"] == symbol)
+    market = notional + sum(h["cost"] for h in held)
+    open_symbols = {h["symbol"] for h in held} | {symbol}
     base = evaluate_trade_risk(RiskInput(
         # Signals carry a float score; rounding down never lifts it over the bar.
         score=int(score) if isinstance(score, float) and 0 <= score <= 100 else score,
@@ -189,10 +217,38 @@ def evaluate_testnet_order(
     reasons = list(base.reasons)
     if pct(trade_risk) > limits["max_risk_per_trade_pct"]:
         reasons.append("position_size_above_risk_budget")
-    if len(held) + 1 > limits["max_open_positions"]:
+    if len(open_symbols) > limits["max_open_positions"]:
         reasons.append("open_positions_limit")
     if pct(asset) > limits["max_asset_exposure_pct"]:
         reasons.append("asset_exposure_limit")
     if pct(market) > limits["max_market_exposure_pct"]:
         reasons.append("market_exposure_limit")
+    today = datetime.now(timezone.utc).date().isoformat()
+    with connection() as c:
+        # Once today's loss limit is hit it stays hit, even if prices recover.
+        if pct(loss) >= limits["max_daily_loss_pct"]:
+            c.execute("INSERT OR IGNORE INTO testnet_daily_loss_latch VALUES (?,?,?)",
+                      (today, format(pct(loss), "f"), datetime.now(timezone.utc).isoformat()))
+        elif c.execute("SELECT 1 FROM testnet_daily_loss_latch WHERE day=?", (today,)).fetchone():
+            reasons.append("daily_loss_latched")
+        metrics = {
+            "symbol": symbol, "notional": notional, "trade_risk_pct": pct(trade_risk),
+            "open_risk_pct": pct(open_risk), "realised_loss": realised_loss,
+            "unrealised_loss": unrealised_loss, "asset_exposure_pct": pct(asset),
+            "market_exposure_pct": pct(market), "bid": bid, "ask": ask,
+        }
+        c.execute(
+            "INSERT INTO testnet_risk_ledger(client_order_id,allowed,reasons,metrics_json,created_at) VALUES(?,?,?,?,?)",
+            (client_order_id, int(not reasons), ",".join(reasons),
+             json.dumps({k: str(v) for k, v in metrics.items()}), datetime.now(timezone.utc).isoformat()),
+        )
     return RiskDecision(not reasons, tuple(reasons))
+
+
+def recent_risk_ledger(limit: int = 50) -> list[dict[str, Any]]:
+    apply_migrations()
+    with connection() as c:
+        rows = c.execute("SELECT * FROM testnet_risk_ledger ORDER BY id DESC LIMIT ?",
+                         (max(1, min(limit, 500)),)).fetchall()
+    return [{**dict(r), "allowed": bool(r["allowed"]), "metrics": json.loads(r["metrics_json"]),
+             "metrics_json": None} for r in rows]

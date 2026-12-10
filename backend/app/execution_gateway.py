@@ -25,6 +25,8 @@ from .store import (
     reject_unsent_spot_testnet_order,
     reserve_spot_testnet_order_intent,
 )
+from .testnet_positions import PositionDataError, sellable_quantity, sync_fills
+from .testnet_settings import get_settings, load_credentials_for_testnet
 from .testnet_submission import SpotTestnetSubmissionError, submit_reserved_spot_testnet_order
 
 
@@ -44,6 +46,78 @@ def _duplicate_order_response(order: dict) -> dict:
         "mode": "TESTNET", "market": "SPOT", "status": order["status"],
         "reason": "duplicate_intent_not_resubmitted", "live_enabled": False,
     }
+
+
+def close_testnet_position(
+    *, client_order_id: str, symbol: str, quantity: str, price: str,
+    actor: str, reason: str, client_factory: Callable, time_in_force: str = "GTC",
+) -> dict:
+    """Reduce-only LIMIT sell of a recorded Testnet position (full or partial)."""
+    _require_testnet_enabled()
+    payload = {
+        "client_order_id": client_order_id, "signal_id": f"exit:{client_order_id}",
+        "symbol": symbol, "side": "SELL", "mode": "TESTNET", "market": "SPOT",
+        "order_type": "LIMIT", "quantity": quantity, "price": price,
+        "time_in_force": time_in_force, "reduce_only": True,
+    }
+    fingerprint = order_request_fingerprint(payload)
+    existing = get_execution_order(client_order_id)
+    if existing is not None:
+        if existing["request_fingerprint"] != fingerprint:
+            raise GatewayError(409, "client_order_id_conflict")
+        return _duplicate_order_response(existing)
+    client = _testnet_client(client_factory)
+    sync_fills(client)
+    try:
+        available = sellable_quantity(symbol)
+    except PositionDataError as exc:
+        raise GatewayError(409, str(exc)) from exc
+    if Decimal(quantity) > available:
+        raise GatewayError(422, "testnet_exit_exceeds_position")
+    created, order = reserve_spot_testnet_order_intent(
+        client_order_id=client_order_id, signal_id=payload["signal_id"], symbol=symbol,
+        side="SELL", quantity=quantity, price=price,
+        request_fingerprint=fingerprint, request_payload=payload,
+    )
+    if not created:
+        return _duplicate_order_response(order)
+    record_execution_audit(
+        client_order_id=client_order_id, signal_id=payload["signal_id"],
+        event="GATEWAY_AUTHORIZATION", status="GRANTED", detail=f"actor:{actor};exit:{reason}"[:200],
+    )
+    try:
+        result = submit_reserved_spot_testnet_order(client, client_order_id)
+    except SpotTestnetSubmissionError as exc:
+        reject_unsent_spot_testnet_order(client_order_id, reason=str(exc))
+        raise GatewayError(409, str(exc)) from exc
+    sync_fills(client)
+    return {"accepted": order_acceptance(result["status"]), **result, "mode": "TESTNET",
+            "market": "SPOT", "side": "SELL", "live_enabled": False}
+
+
+def testnet_client(client_factory: Callable) -> Any:
+    """A client bound to the Testnet host with the stored credentials."""
+    return _testnet_client(client_factory)
+
+
+def _require_testnet_enabled() -> dict:
+    if os.getenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "false").lower() != "true":
+        raise GatewayError(503, "testnet_order_submission_disabled")
+    settings = get_settings()
+    if not settings["enabled"] or not settings["manual_approval"] or not settings["credentials_test_passed"]:
+        raise GatewayError(503, "testnet_admin_settings_disabled")
+    return settings
+
+
+def _testnet_client(client_factory: Callable) -> Any:
+    try:
+        api_key, api_secret = load_credentials_for_testnet()
+    except RuntimeError:
+        raise GatewayError(503, "testnet_credentials_not_configured") from None
+    if not api_key or not api_secret:
+        raise GatewayError(503, "testnet_credentials_not_configured")
+    return client_factory(BinanceSpotConfig(
+        api_key=api_key, api_secret=api_secret, base_url="https://testnet.binance.vision"))
 
 
 def submit_testnet_order(

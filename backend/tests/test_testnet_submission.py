@@ -66,6 +66,9 @@ class FakeClient:
         self.preflight_calls = []
         self.calls = []
 
+    def my_trades(self, *, symbol, order_id):
+        return []
+
     def book_ticker(self, *, symbol):
         return {"symbol": symbol, "bidPrice": "99.9", "askPrice": "100"}
 

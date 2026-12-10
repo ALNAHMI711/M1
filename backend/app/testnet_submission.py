@@ -11,12 +11,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .binance_spot import BinanceAPIError, BinanceSpotClient
+from .operations import kill_switch_active
 from .order_idempotency import order_request_fingerprint
 from .store import (
     apply_order_state,
     claim_spot_testnet_order_submission,
     get_execution_order,
 )
+from .testnet_positions import PositionDataError, sellable_quantity, sync_fills
 from .testnet_risk import evaluate_testnet_order
 from .testnet_settings import get_settings
 
@@ -37,6 +39,25 @@ def _quarantine(client_order_id: str, *, event_prefix: str) -> None:
         snapshot=current,
         event_prefix=event_prefix,
     )
+
+
+def _submit_exit(client: Any, order: dict, payload: dict) -> dict[str, Any]:
+    """Checks for a reduce-only sell. Loss limits never block closing a position."""
+    if (
+        payload.get("reduce_only") is not True or payload.get("order_type") != "LIMIT"
+        or payload.get("price") is None or str(payload["price"]) != str(order["price"])
+        or payload.get("time_in_force") not in {"GTC", "IOC", "FOK"}
+    ):
+        raise SpotTestnetSubmissionError("testnet_exit_payload_invalid")
+    try:
+        available = sellable_quantity(order["symbol"], exclude=order["client_order_id"])
+    except PositionDataError as exc:
+        raise SpotTestnetSubmissionError(str(exc)) from exc
+    if Decimal(order["quantity"]) > available:
+        raise SpotTestnetSubmissionError("testnet_exit_exceeds_position")
+    if kill_switch_active():
+        raise SpotTestnetSubmissionError("testnet_risk_rejected:kill_switch")
+    return _claim_and_send(client, order, payload)
 
 
 def submit_reserved_spot_testnet_order(
@@ -76,6 +97,8 @@ def submit_reserved_spot_testnet_order(
     }
     if any(payload.get(key) != value for key, value in expected.items()):
         raise SpotTestnetSubmissionError("reserved_testnet_order_identity_mismatch")
+    if order["side"] == "SELL":
+        return _submit_exit(client, order, payload)
     # Current account/asset state and market-reference checks are incomplete.
     # Until those are implemented, permit only bounded limit buys from an
     # explicit server allowlist; never sell or submit a market order here.
@@ -139,6 +162,8 @@ def submit_reserved_spot_testnet_order(
     ):
         raise SpotTestnetSubmissionError("testnet_daily_notional_limit")
 
+    # Bring fills up to date first; the engine refuses if any are still missing.
+    sync_fills(client)
     decision = evaluate_testnet_order(
         client, client_order_id=client_order_id, symbol=order["symbol"],
         quantity=order["quantity"], price=payload["price"], stop_loss=signal.stop_loss,
@@ -148,6 +173,11 @@ def submit_reserved_spot_testnet_order(
     if not decision.allowed:
         raise SpotTestnetSubmissionError("testnet_risk_rejected:" + ",".join(decision.reasons))
 
+    return _claim_and_send(client, order, payload)
+
+
+def _claim_and_send(client: Any, order: dict, payload: dict) -> dict[str, Any]:
+    client_order_id = order["client_order_id"]
     if not claim_spot_testnet_order_submission(
         client_order_id, request_fingerprint=order["request_fingerprint"]
     ):

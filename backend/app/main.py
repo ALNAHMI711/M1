@@ -23,6 +23,8 @@ from .http_safety import HTTPSafetyMiddleware
 from .paper import PaperOrder, PaperError, paper_account, paper_ledger_csv
 from .spot_filters import SpotFilterError
 from . import execution_gateway
+from .testnet_positions import PositionDataError, positions, sync_fills, unsynchronised_orders
+from .testnet_risk import recent_risk_ledger
 
 app = FastAPI(title="ALNAHMI M1 Trading Control Plane", version="0.8.0")
 app.add_middleware(HTTPSafetyMiddleware)
@@ -297,6 +299,54 @@ def binance_spot_order_submit(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
+class TestnetCloseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_order_id: str = Field(min_length=8, max_length=36, pattern=r"^[A-Za-z0-9._:-]+$")
+    symbol: Literal["BTCUSDT", "ETHUSDT"]
+    quantity: str = Field(min_length=1, max_length=32, pattern=r"^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$")
+    price: str = Field(min_length=1, max_length=32, pattern=r"^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$")
+    time_in_force: Literal["GTC", "IOC", "FOK"] = "GTC"
+
+
+@app.post("/v1/binance/spot/positions/close")
+def binance_spot_close(request: TestnetCloseRequest, user=Security(current_user, scopes=["control:write"])):
+    """Sell part or all of a recorded Testnet position."""
+    try:
+        return execution_gateway.close_testnet_position(
+            **request.model_dump(), actor=user.username, reason="manual",
+            client_factory=BinanceSpotClient,
+        )
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/v1/binance/spot/positions")
+def binance_spot_positions(user=Security(current_user, scopes=["audit:read"])):
+    """Positions from recorded fills. Unrealised PnL needs a live quote."""
+    try:
+        book = positions()
+    except PositionDataError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    pending = unsynchronised_orders()
+    quotes = BinanceSpotClient(BinanceSpotConfig("", "", base_url="https://testnet.binance.vision"))
+    result = []
+    for symbol, position in sorted(book.items()):
+        try:
+            bid = Decimal(quotes.book_ticker(symbol=symbol)["bidPrice"])
+            unrealised = str(position["quantity"] * bid - position["cost"])
+        except Exception:
+            unrealised = None
+        result.append({"symbol": symbol, **{k: str(v) for k, v in position.items()},
+                       "unrealized": unrealised})
+    return {"mode": "TESTNET", "positions": result, "synchronized": not pending,
+            "unsynchronized_orders": [o["client_order_id"] for o in pending]}
+
+
+@app.get("/v1/binance/spot/risk-ledger")
+def binance_spot_risk_ledger(limit: int = Query(50, ge=1, le=500), user=Security(current_user, scopes=["audit:read"])):
+    return {"entries": recent_risk_ledger(limit)}
+
+
 @app.post("/v1/binance/spot/recover")
 def binance_spot_recover(include_quarantined: bool = False, user=Security(current_user, scopes=["control:write"])):
     """Reconcile pending Spot state; this endpoint never places an order."""
@@ -314,6 +364,7 @@ def binance_spot_recover(include_quarantined: bool = False, user=Security(curren
             api_key=api_key, api_secret=api_secret, base_url="https://testnet.binance.vision",
         ))
         result = recover_spot_orders(client, include_quarantined=include_quarantined)
+        result = {**result, "fills": sync_fills(client)}
     except BinanceAPIError as exc:
         raise HTTPException(status_code=502, detail="binance_recovery_failed") from exc
     return {"mode": "TESTNET", "order_placement": False, "result": result, "user": user.username}

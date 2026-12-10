@@ -9,6 +9,7 @@ SINKS = {
     "submit_paper_order": {"paper", "execution_gateway"},
     "submit_reserved_spot_testnet_order": {"testnet_submission", "execution_gateway"},
     "reserve_spot_testnet_order_intent": {"store", "execution_gateway"},
+    "_submit_testnet_exit": {"binance_spot"},
     "submit_testnet_order": {"binance_spot", "testnet_submission"},
     "_ORDER_SUBMISSION_CAPABILITY": {"binance_spot"},
 }
