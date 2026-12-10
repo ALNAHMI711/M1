@@ -17,7 +17,7 @@ from typing import Any
 from .operations import kill_switch_active
 from .risk_gate import RiskDecision, RiskInput, evaluate_trade_risk
 from .store import connection
-from .testnet_positions import PositionDataError, positions, unsynchronised_orders
+from .testnet_positions import DUST_QUOTE, PositionDataError, positions, unsynchronised_orders
 from .testnet_settings import apply_migrations
 
 PERCENT_LIMITS = (
@@ -26,7 +26,6 @@ PERCENT_LIMITS = (
 )
 LIMIT_FIELDS = ("capital_limit", *PERCENT_LIMITS, "max_open_positions")
 _ENDED = {"FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH"}
-DUST_QUOTE = Decimal("1")
 _HUNDRED = Decimal("100")
 
 

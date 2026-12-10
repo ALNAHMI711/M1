@@ -15,6 +15,7 @@ from .testnet_settings import apply_migrations
 
 QUOTE = "USDT"
 ZERO = Decimal(0)
+DUST_QUOTE = Decimal("1")
 TERMINAL = ("FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED")
 
 

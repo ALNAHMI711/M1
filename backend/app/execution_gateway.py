@@ -16,17 +16,19 @@ from typing import Any, Callable
 
 from .binance_spot import BinanceAPIError, BinanceSpotConfig
 from .order_idempotency import order_request_fingerprint
-from .paper import PaperOrder, submit_paper_order
+from .paper import PaperError, PaperOrder, submit_paper_order
 from .spot_filters import SpotFilterError
 from .store import (
     get_execution_order,
     order_acceptance,
+    pending_execution_orders,
     record_execution_audit,
     reject_unsent_spot_testnet_order,
     reserve_spot_testnet_order_intent,
 )
 from .testnet_positions import PositionDataError, sellable_quantity, sync_fills
 from .testnet_settings import get_settings, load_credentials_for_testnet
+from .trade_plan import active_plans
 from .testnet_submission import SpotTestnetSubmissionError, submit_reserved_spot_testnet_order
 
 
@@ -37,7 +39,17 @@ class GatewayError(Exception):
 
 
 def submit_paper(username: str, order: PaperOrder) -> dict:
+    # An exit plan is sized on the position it protects, so it must not grow.
+    if order.side == "BUY" and active_plans(mode="PAPER", owner=username, symbol=order.symbol):
+        raise PaperError("symbol_has_active_trade_plan", 409)
     return submit_paper_order(username, order)
+
+
+def has_open_testnet_buy(symbol: str) -> bool:
+    return any(
+        o["symbol"] == symbol and o["side"] == "BUY"
+        for o in pending_execution_orders(mode="TESTNET", market="SPOT", include_unknown=True)
+    )
 
 
 def _duplicate_order_response(order: dict) -> dict:
@@ -157,6 +169,8 @@ def submit_testnet_order(
         if existing["request_fingerprint"] != fingerprint:
             raise GatewayError(status_code=409, detail="client_order_id_conflict")
         return _duplicate_order_response(existing)
+    if active_plans(mode="TESTNET", symbol=request.signal.symbol):
+        raise GatewayError(409, "symbol_has_active_trade_plan")
     accepted, reasons = risk_check(request.signal)
     if not accepted:
         raise GatewayError(status_code=422, detail={"accepted": False, "reasons": reasons})

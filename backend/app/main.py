@@ -22,7 +22,8 @@ from .operations import check_database, kill_switch_active, set_kill_switch
 from .http_safety import HTTPSafetyMiddleware
 from .paper import PaperOrder, PaperError, paper_account, paper_ledger_csv
 from .spot_filters import SpotFilterError
-from . import execution_gateway
+from . import execution_gateway, plan_runner
+from .trade_plan import PlanError, finish_plan, list_plans
 from .testnet_positions import PositionDataError, positions, sync_fills, unsynchronised_orders
 from .testnet_risk import recent_risk_ledger
 
@@ -209,6 +210,87 @@ def paper_order(order: PaperOrder, user=Security(current_user, scopes=["paper:wr
         return execution_gateway.submit_paper(user.username, order)
     except PaperError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"accepted": False, "reason": exc.reason}) from exc
+
+
+class PlanTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    price: Decimal = Field(gt=0, allow_inf_nan=False)
+    percent: Decimal = Field(gt=0, le=100, allow_inf_nan=False)
+
+
+class TradePlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["PAPER", "TESTNET"]
+    symbol: str = Field(pattern=r"^[A-Z0-9]{2,16}USDT$")
+    stop_loss: Decimal = Field(gt=0, allow_inf_nan=False)
+    targets: list[PlanTarget] = Field(min_length=1, max_length=7)
+    breakeven_after: int | None = Field(default=None, ge=1, le=7)
+    trailing_percent: Decimal | None = Field(default=None, gt=0, lt=50, allow_inf_nan=False)
+    trailing_after: int = Field(default=0, ge=0, le=7)
+
+
+class PaperTick(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    symbol: str = Field(pattern=r"^[A-Z0-9]{2,16}USDT$")
+    price: Decimal = Field(gt=0, max_digits=20, decimal_places=8, allow_inf_nan=False)
+
+
+def _require_scope_for(mode: str, user) -> None:
+    if mode == "TESTNET" and "control:write" not in user.scopes:
+        raise HTTPException(status_code=403, detail="insufficient_scope")
+
+
+@app.post("/v1/trade-plans")
+def create_trade_plan(request: TradePlanRequest, user=Security(current_user, scopes=["paper:write"])):
+    _require_scope_for(request.mode, user)
+    try:
+        plan_id = plan_runner.create_plan(
+            mode=request.mode, owner=user.username, symbol=request.symbol,
+            stop_loss=request.stop_loss, targets=[t.model_dump() for t in request.targets],
+            breakeven_after=request.breakeven_after, trailing_percent=request.trailing_percent,
+            trailing_after=request.trailing_after)
+    except (PlanError, PositionDataError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    record_execution_audit(event="TRADE_PLAN_CREATED", status=request.mode,
+                           detail=f"plan:{plan_id};actor:{user.username}")
+    return {"plan_id": plan_id, "status": "ACTIVE"}
+
+
+@app.get("/v1/trade-plans")
+def get_trade_plans(user=Security(current_user, scopes=["paper:read"])):
+    return {"plans": list_plans(user.username)}
+
+
+@app.post("/v1/trade-plans/{plan_id}/cancel")
+def cancel_trade_plan(plan_id: int, user=Security(current_user, scopes=["paper:write"])):
+    plan = next((p for p in list_plans(user.username) if p["id"] == plan_id), None)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="plan_not_found")
+    _require_scope_for(plan["mode"], user)
+    if not finish_plan(plan_id, "CANCELLED"):
+        raise HTTPException(status_code=409, detail="plan_not_active")
+    record_execution_audit(event="TRADE_PLAN_CANCELLED", status=plan["mode"],
+                           detail=f"plan:{plan_id};actor:{user.username}")
+    return {"plan_id": plan_id, "status": "CANCELLED"}
+
+
+@app.post("/v1/paper/trade-plans/tick")
+def tick_paper_plan(tick: PaperTick, user=Security(current_user, scopes=["paper:write"])):
+    try:
+        return plan_runner.tick_paper(user.username, tick.symbol, tick.price)
+    except PlanError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PaperError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"accepted": False, "reason": exc.reason}) from exc
+
+
+@app.post("/v1/binance/spot/trade-plans/run")
+def run_trade_plans(user=Security(current_user, scopes=["control:write"])):
+    """One monitoring pass; the monitor service does this continuously."""
+    try:
+        return {"results": plan_runner.run_testnet_plans(BinanceSpotClient)}
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @app.get("/v1/paper/ledger.csv")

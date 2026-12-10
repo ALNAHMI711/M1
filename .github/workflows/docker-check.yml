@@ -37,6 +37,10 @@ jobs:
           docker compose exec -T backend python -c "from app.operations import save_user; from app.auth import password_hash; save_user('ci-admin',password_hash.hash('ci-password-not-a-real-secret'),'ADMIN')"
       - name: Verify full stack and persistence through real restarts
         run: python tools/verify_compose.py
+      - name: Verify the trade-plan monitor service starts and stays healthy
+        run: |
+          docker compose -f compose.yaml -f compose.monitor.yaml up -d --wait monitor
+          docker compose -f compose.yaml -f compose.monitor.yaml rm -sf monitor
       - name: Verify encrypted backup and restore after losing the data volume
         run: |
           backup_key="$RUNNER_TEMP/m1-backup-key"
