@@ -4,6 +4,7 @@ import sqlite3
 
 from starlette.responses import JSONResponse
 
+from .client_address import client_address
 from .operations import consume_rate_limit
 
 
@@ -38,9 +39,11 @@ class HTTPSafetyMiddleware:
             return await reject(400, "invalid_content_length")
         if declared > limit:
             return await reject(413, "request_body_too_large")
-        # Never trust X-Forwarded-For from arbitrary clients. The proxy deployment
-        # also limits requests; Uvicorn proxy headers are disabled.
-        ip = (scope.get("client") or ("unknown", 0))[0]
+        # Uvicorn proxy headers stay disabled; only a configured proxy is believed.
+        ip = client_address(
+            (scope.get("client") or ("unknown", 0))[0],
+            [value for name, value in scope["headers"] if name == b"x-forwarded-for"],
+        )
         path = scope["path"]
         if path != "/health":
             try:

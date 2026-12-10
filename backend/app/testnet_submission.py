@@ -17,6 +17,7 @@ from .store import (
     claim_spot_testnet_order_submission,
     get_execution_order,
 )
+from .testnet_risk import evaluate_testnet_order
 from .testnet_settings import get_settings
 
 
@@ -137,6 +138,15 @@ def submit_reserved_spot_testnet_order(
         client_order_id=client_order_id, notional=amount, daily_limit=daily_limit
     ):
         raise SpotTestnetSubmissionError("testnet_daily_notional_limit")
+
+    decision = evaluate_testnet_order(
+        client, client_order_id=client_order_id, symbol=order["symbol"],
+        quantity=order["quantity"], price=payload["price"], stop_loss=signal.stop_loss,
+        take_profit=signal.take_profit, score=signal.score,
+        max_notional=settings["max_order_notional"],
+    )
+    if not decision.allowed:
+        raise SpotTestnetSubmissionError("testnet_risk_rejected:" + ",".join(decision.reasons))
 
     if not claim_spot_testnet_order_submission(
         client_order_id, request_fingerprint=order["request_fingerprint"]

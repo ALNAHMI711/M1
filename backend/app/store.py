@@ -177,6 +177,16 @@ def record_execution_order(
     now = datetime.now(timezone.utc).isoformat()
     with connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if mode == "TESTNET" and market == "SPOT" and status == "SUBMITTING":
+            # One signal may produce one live intent, whatever client ID is used.
+            other = conn.execute(
+                """SELECT 1 FROM execution_orders
+                   WHERE signal_id=? AND mode='TESTNET' AND market='SPOT'
+                     AND client_order_id<>? AND status<>'REJECTED'""",
+                (signal_id, client_order_id),
+            ).fetchone()
+            if other is not None:
+                raise ValueError("signal_already_has_order")
         cursor = conn.execute(
             """INSERT OR IGNORE INTO execution_orders
                (client_order_id, signal_id, symbol, side, mode, order_id,
@@ -315,6 +325,47 @@ def claim_spot_testnet_order_submission(
              "SENDING", "single_sender_claimed", now),
         )
         return True
+
+
+def reject_unsent_spot_testnet_order(client_order_id: str, *, reason: str) -> bool:
+    """Close an intent that provably never reached the transport.
+
+    Only SUBMITTING rows qualify: a sender must move a row to SENDING before it
+    may contact the exchange, so this can never hide a possibly placed order.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """UPDATE execution_orders SET status='REJECTED', updated_at=?
+               WHERE client_order_id=? AND mode='TESTNET' AND market='SPOT'
+                 AND status='SUBMITTING'""",
+            (now, client_order_id),
+        )
+        if cursor.rowcount != 1:
+            return False
+        row = conn.execute(
+            "SELECT signal_id FROM execution_orders WHERE client_order_id=?",
+            (client_order_id,),
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO execution_audit
+               (client_order_id, signal_id, event, status, detail, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (client_order_id, row["signal_id"], "SPOT_ORDER_NOT_SENT", "REJECTED",
+             reason[:200], now),
+        )
+        return True
+
+
+def order_acceptance(status: str) -> bool | None:
+    """True: the exchange took the order. False: refused. None: not known yet."""
+    if status in {"NEW", "PARTIALLY_FILLED", "PENDING_CANCEL", "FILLED",
+                  "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+        return True
+    if status == "REJECTED":
+        return False
+    return None
 
 
 def execution_order_exists(client_order_id: str) -> bool:
