@@ -153,7 +153,9 @@ SKIP_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
 
 def _scopes(dependant):
-    found = set(dependant.security_scopes or [])
+    found = set()
+    for attribute in ("security_scopes", "own_oauth_scopes", "oauth_scopes"):  # name differs by FastAPI version
+        found |= set(getattr(dependant, attribute, None) or [])
     for child in dependant.dependencies:
         found |= _scopes(child)
     return found
