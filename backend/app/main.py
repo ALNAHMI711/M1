@@ -404,7 +404,7 @@ def binance_spot_close(request: TestnetCloseRequest, user=Security(current_user,
 
 
 @app.get("/v1/binance/spot/positions")
-def binance_spot_positions(user=Security(current_user, scopes=["audit:read"])):
+def binance_spot_positions(user=Security(current_user, scopes=["control:read"])):
     """Positions from recorded fills. Unrealised PnL needs a live quote."""
     try:
         book = positions()
@@ -426,7 +426,7 @@ def binance_spot_positions(user=Security(current_user, scopes=["audit:read"])):
 
 
 @app.get("/v1/binance/spot/risk-ledger")
-def binance_spot_risk_ledger(limit: int = Query(50, ge=1, le=500), user=Security(current_user, scopes=["audit:read"])):
+def binance_spot_risk_ledger(limit: int = Query(50, ge=1, le=500), user=Security(current_user, scopes=["control:read"])):
     return {"entries": recent_risk_ledger(limit)}
 
 

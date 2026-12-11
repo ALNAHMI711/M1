@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>لوحة تحكم M1</title>
+<style>
+:root{--bg:#0f1419;--card:#18202a;--line:#2a3644;--text:#e6edf3;--mut:#93a1b1;--ok:#3fb950;--bad:#f85149;--acc:#388bfd}
+@media(prefers-color-scheme:light){:root{--bg:#f4f6f8;--card:#fff;--line:#d0d7de;--text:#1f2328;--mut:#57606a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 system-ui,"Segoe UI",Tahoma,sans-serif}
+header{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+h1{font-size:18px;margin:0;flex:1}main{max-width:1100px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
+h2{font-size:16px;margin:0 0 10px}nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+button,input,select{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+button{cursor:pointer}button.primary{background:var(--acc);border-color:var(--acc);color:#fff}button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+nav button[aria-selected=true]{background:var(--acc);color:#fff}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:5px 8px;text-align:right;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.row>*{flex:1;min-width:150px}.good{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut);font-size:13px}
+#msg{position:sticky;top:0;padding:8px 12px;border-radius:6px;margin-bottom:10px;display:none}#msg.show{display:block;background:var(--card);border:1px solid var(--line)}
+section[hidden]{display:none}
+</style></head><body>
+<header><h1>لوحة تحكم M1 — التداول الورقي وSpot Testnet فقط (LIVE مغلق برمجياً)</h1>
+<span id="who" class="mut"></span><button id="logout" hidden>خروج</button></header>
+<main>
+<div id="msg" role="status"></div>
+<div class="card" id="loginCard"><h2>تسجيل الدخول</h2>
+<form id="login" class="row"><input id="u" autocomplete="username" placeholder="اسم المستخدم" required><input id="p" type="password" autocomplete="current-password" placeholder="كلمة المرور" required><button class="primary">دخول</button></form>
+<div class="mut">الرمز يبقى في ذاكرة الصفحة فقط، ويزول عند إغلاقها.</div></div>
+<div id="app" hidden>
+<nav id="tabs" role="tablist"></nav>
+<section id="t-overview"><div class="card"><h2>الحالة التشغيلية</h2><div id="status"></div>
+<div class="row"><button id="refresh">تحديث</button><button id="ksOn" class="danger">تفعيل مفتاح الإيقاف</button><button id="ksOff">تعطيل مفتاح الإيقاف</button></div>
+<div class="mut">مفتاح الإيقاف يمنع الأوامر الجديدة. يتطلب صلاحية المدير.</div></div>
+<div class="card"><h2>سجل التدقيق</h2><div id="audit"></div></div></section>
+<section id="t-positions" hidden><div class="card"><h2>المراكز (Spot Testnet)</h2><div id="positions"></div></div>
+<div class="card"><h2>سجل المخاطر</h2><div id="ledger"></div></div></section>
+<section id="t-plans" hidden><div class="card"><h2>خطط التداول (TP/SL/Trailing)</h2><div id="plans"></div></div></section>
+<section id="t-settings" hidden><div class="card"><h2>إعدادات Testnet ومفاتيح Binance وحدود المخاطر</h2>
+<p>تُدار في صفحة مخصصة؛ المفاتيح تُحفظ مشفرة ولا تُعرض بعد الحفظ.</p><a href="/admin/testnet"><button class="primary">فتح إعدادات Testnet</button></a></div>
+<div class="card"><h2>تنبيهات Telegram</h2><div id="tg" class="mut"></div>
+<div class="row"><input id="tgToken" type="password" autocomplete="off" placeholder="رمز بوت Telegram"><input id="tgChat" placeholder="معرّف المحادثة (chat id)"></div>
+<div class="row"><button id="tgSave" class="primary">حفظ</button><button id="tgTest">إرسال اختبار</button><button id="tgDel" class="danger">حذف</button></div></div></section>
+<section id="t-ai" hidden><div class="card"><h2>مزودو الذكاء الاصطناعي (استشاري فقط، لا ينفذون أوامر)</h2><div id="providers"></div>
+<h2 style="margin-top:14px">إضافة / تعديل مزود</h2>
+<div class="row"><input id="aiName" placeholder="الاسم"><select id="aiKind"><option value="openai_compatible">متوافق مع OpenAI</option><option value="anthropic">Anthropic</option></select></div>
+<div class="row"><input id="aiUrl" dir="ltr" placeholder="https://api.example.com/v1"><input id="aiModel" dir="ltr" placeholder="اسم النموذج"></div>
+<div class="row"><input id="aiKey" type="password" autocomplete="off" placeholder="مفتاح API (يُترك فارغاً للإبقاء على المحفوظ)"></div>
+<div class="row"><button id="aiSave" class="primary">حفظ</button></div></div></section>
+<section id="t-users" hidden><div class="card"><h2>المستخدمون والصلاحيات</h2><div id="users"></div>
+<h2 style="margin-top:14px">إضافة / تعديل مستخدم</h2>
+<div class="row"><input id="usName" dir="ltr" placeholder="اسم المستخدم"><select id="usRole"><option>VIEWER</option><option>OPERATOR</option><option>TRADING_ADMIN</option><option>ADMIN</option></select>
+<select id="usEn"><option value="1">مفعّل</option><option value="0">معطّل</option></select></div>
+<div class="row"><input id="usPw" type="password" autocomplete="new-password" placeholder="كلمة مرور جديدة (12 حرفاً على الأقل؛ فارغة للإبقاء)"></div>
+<div class="row"><button id="usSave" class="primary">حفظ</button></div><div class="mut">تغيير المستخدم يُنهي جلساته.</div></div></section>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);let token="";
+const TABS=[["overview","نظرة عامة"],["positions","المراكز والمخاطر"],["plans","الخطط"],["settings","الإعدادات والتنبيهات"],["ai","الذكاء الاصطناعي"],["users","المستخدمون"]];
+function say(t,bad){const m=$("msg");m.textContent=t;m.className="show "+(bad?"bad":"good");}
+async function api(path,method="GET",body){const r=await fetch(path,{method,headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});let d={};try{d=await r.json()}catch{}
+if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:("فشل الطلب ("+r.status+")"));return d}
+function table(rows,actions){const box=document.createElement("div");if(!rows||!rows.length){box.className="mut";box.textContent="لا توجد بيانات.";return box}
+const keys=[...new Set(rows.flatMap(r=>Object.keys(r)))].filter(k=>typeof rows[0][k]!=="object"||rows[0][k]===null);const t=document.createElement("table");const h=t.createTHead().insertRow();
+keys.concat(actions?["إجراء"]:[]).forEach(k=>{const th=document.createElement("th");th.textContent=k;h.append(th)});
+rows.forEach(r=>{const tr=t.insertRow();keys.forEach(k=>{tr.insertCell().textContent=r[k]===null||r[k]===undefined?"—":String(r[k])});if(actions){const td=tr.insertCell();actions(r).forEach(b=>td.append(b))}});box.append(t);return box}
+function btn(label,fn,cls){const b=document.createElement("button");b.textContent=label;if(cls)b.className=cls;b.onclick=async()=>{try{await fn()}catch(e){say(e.message,true)}};return b}
+function show(id,node){$(id).replaceChildren(node)}
+async function loadOverview(){const s=await api("/v1/monitoring/status");const d=document.createElement("div");
+const items=[["قاعدة البيانات",s.database_ok?"سليمة":"خلل",s.database_ok],["مفتاح الإيقاف",s.kill_switch?"مفعّل":"معطّل",!s.kill_switch],["LIVE","مغلق",true],["أوامر مجهولة",s.unknown_orders,s.unknown_orders===0],["أوامر مفتوحة",s.open_orders,true],["أوامر غير متزامنة",s.unsynchronized_orders,s.unsynchronized_orders===0],["خطط Testnet نشطة",s.active_testnet_plans,true],["عمر نبض المراقب (ث)",s.monitor_age_seconds===null?"لا نبض":s.monitor_age_seconds,!s.problems.includes("monitor_not_running")]];
+items.forEach(([k,v,ok])=>{const p=document.createElement("div");p.append(k+": ");const sp=document.createElement("b");sp.textContent=v;sp.className=ok?"good":"bad";p.append(sp);d.append(p)});
+if(s.problems.length){const p=document.createElement("div");p.className="bad";p.textContent="مشكلات: "+s.problems.join("، ");d.append(p)}show("status",d);
+const a=await api("/v1/control/audit?limit=30");show("audit",table(a.items))}
+async function loadPositions(){const p=await api("/v1/binance/spot/positions");show("positions",table(p.positions));const l=await api("/v1/binance/spot/risk-ledger");show("ledger",table(l.entries))}
+async function loadPlans(){const p=await api("/v1/trade-plans");show("plans",table(p.plans,r=>[btn("إلغاء",async()=>{await api("/v1/trade-plans/"+encodeURIComponent(r.id)+"/cancel","POST",{});say("أُلغيت الخطة.");loadPlans()},"danger")]))}
+async function loadTg(){const t=await api("/v1/admin/alerts/telegram");$("tg").textContent=t.configured?"مفعّلة — المحادثة: "+t.chat_id+" (الرمز محفوظ مشفراً ومخفي)":"غير مهيأة."}
+async function loadAi(){const p=await api("/v1/admin/ai/providers");show("providers",table(p.providers,r=>[btn("اختبار",async()=>{const x=await api("/v1/admin/ai/providers/"+encodeURIComponent(r.name)+"/test","POST",{});say(x.ok?"نجح الاتصال.":"فشل: "+x.reason,!x.ok);loadAi()}),btn("حذف",async()=>{if(confirm("حذف المزود؟")){await api("/v1/admin/ai/providers/"+encodeURIComponent(r.name),"DELETE");loadAi()}},"danger")]))}
+async function loadUsers(){const u=await api("/v1/admin/users");show("users",table(u.users,r=>[btn("تحرير",()=>{$("usName").value=r.username;$("usRole").value=r.role;$("usEn").value=r.enabled?"1":"0"})]))}
+const loaders={overview:loadOverview,positions:loadPositions,plans:loadPlans,settings:loadTg,ai:loadAi,users:loadUsers};
+async function openTab(id){TABS.forEach(([k])=>{$("t-"+k).hidden=k!==id;document.querySelector('[data-tab="'+k+'"]').setAttribute("aria-selected",k===id)});try{await loaders[id]()}catch(e){say(e.message,true)}}
+TABS.forEach(([k,l])=>{const b=document.createElement("button");b.textContent=l;b.dataset.tab=k;b.setAttribute("role","tab");b.onclick=()=>openTab(k);$("tabs").append(b)});
+$("login").onsubmit=async e=>{e.preventDefault();try{const r=await fetch("/v1/auth/token",{method:"POST",body:new URLSearchParams({username:$("u").value,password:$("p").value})});if(!r.ok)throw Error("بيانات الدخول غير صحيحة.");token=(await r.json()).access_token;$("p").value="";const me=await api("/v1/auth/me");$("who").textContent=me.username+" ("+me.role+")";$("loginCard").hidden=true;$("app").hidden=false;$("logout").hidden=false;say("تم الدخول.");openTab("overview")}catch(x){say(x.message,true)}};
+$("logout").onclick=async()=>{try{await api("/v1/auth/logout","POST",{})}catch{}token="";location.reload()};
+$("refresh").onclick=()=>openTab("overview");
+async function ks(on){if(on||confirm("تعطيل مفتاح الإيقاف؟")){await api("/v1/control/kill-switch","PUT",{enabled:on});say(on?"فُعّل مفتاح الإيقاف.":"عُطّل مفتاح الإيقاف.");loadOverview()}}
+$("ksOn").onclick=()=>ks(true).catch(e=>say(e.message,true));$("ksOff").onclick=()=>ks(false).catch(e=>say(e.message,true));
+$("tgSave").onclick=async()=>{try{await api("/v1/admin/alerts/telegram","PUT",{bot_token:$("tgToken").value,chat_id:$("tgChat").value});$("tgToken").value="";say("حُفظت إعدادات Telegram.");loadTg()}catch(e){say(e.message,true)}};
+$("tgTest").onclick=async()=>{try{const x=await api("/v1/admin/alerts/telegram/test","POST",{});say(x.ok?"أُرسلت رسالة الاختبار.":"فشل الإرسال.",!x.ok)}catch(e){say(e.message,true)}};
+$("tgDel").onclick=async()=>{try{await api("/v1/admin/alerts/telegram","DELETE");say("حُذفت إعدادات Telegram.");loadTg()}catch(e){say(e.message,true)}};
+$("aiSave").onclick=async()=>{try{await api("/v1/admin/ai/providers/"+encodeURIComponent($("aiName").value),"PUT",{kind:$("aiKind").value,base_url:$("aiUrl").value,model:$("aiModel").value,api_key:$("aiKey").value||null,enabled:true});$("aiKey").value="";say("حُفظ المزود؛ المفتاح مشفّر ومخفي.");loadAi()}catch(e){say(e.message,true)}};
+$("usSave").onclick=async()=>{try{await api("/v1/admin/users/"+encodeURIComponent($("usName").value),"PUT",{role:$("usRole").value,enabled:$("usEn").value==="1",password:$("usPw").value||null});$("usPw").value="";say("حُفظ المستخدم.");loadUsers()}catch(e){say(e.message,true)}};
+</script></body></html>

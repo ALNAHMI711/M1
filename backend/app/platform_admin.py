@@ -1,12 +1,20 @@
 """Admin API for users, AI providers, monitoring and alerts."""
+from pathlib import Path
+
 from fastapi import APIRouter, HTTPException, Security
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from . import ai_providers, alerts, users
 from .auth import current_user
 
 router = APIRouter()
+
+
+@router.get("/admin", response_class=HTMLResponse, include_in_schema=False)
+def dashboard():
+    page = Path(__file__).parent / "templates" / "dashboard.html"
+    return HTMLResponse(page.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 
 class UserInput(BaseModel):
