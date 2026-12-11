@@ -161,7 +161,7 @@ def _scopes(dependant):
 
 
 def _needs_login(dependant):
-    return bool(dependant.security_requirements) or any(_needs_login(c) for c in dependant.dependencies)
+    return getattr(dependant.call, "__name__", "") == "current_user" or any(_needs_login(c) for c in dependant.dependencies)
 
 
 def _routes():
