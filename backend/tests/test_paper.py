@@ -236,7 +236,8 @@ def test_restart_and_backup_restore_preserve_paper_ledger(tmp_path, monkeypatch)
     assert Decimal(paper_account("alice")["positions"][0]["quantity"]) == 1
     assert submit_paper_order("alice", buy())["replayed"]
     with pytest.raises(PaperError, match="kill_switch"):
-        submit_paper_order("alice", sell())
+        submit_paper_order("alice", buy("restored-new-entry"))
+    assert submit_paper_order("alice", sell())["accepted"]  # a restored server may still reduce risk
 
 
 def test_seed_cannot_be_reset_by_environment_change(monkeypatch):

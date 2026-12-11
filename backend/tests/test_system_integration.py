@@ -161,8 +161,7 @@ def _scopes(dependant):
 
 
 def _needs_login(dependant):
-    from app.auth import current_user
-    return dependant.call is current_user or any(_needs_login(c) for c in dependant.dependencies)
+    return bool(dependant.security_requirements) or any(_needs_login(c) for c in dependant.dependencies)
 
 
 def _routes():
