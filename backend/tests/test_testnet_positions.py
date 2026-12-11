@@ -137,13 +137,12 @@ def test_retry_of_a_close_does_not_sell_twice(exchange):
     assert len(exchange.sent) == 1
 
 
-def test_kill_switch_blocks_exits(exchange):
+def test_kill_switch_does_not_block_reducing_risk(exchange):
     from app.operations import set_kill_switch
     filled_order(exchange, "buy-0001", "BUY", "0.2", "100", 1)
     set_kill_switch(True, "test")
-    with pytest.raises(execution_gateway.GatewayError):
-        close(exchange, "close-0001", "0.1")
-    assert exchange.sent == []
+    assert close(exchange, "close-0001", "0.1")["submitted"] is True
+    assert len(exchange.sent) == 1
 
 
 def test_transport_itself_refuses_a_sell_above_the_position(exchange):

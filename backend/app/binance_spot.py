@@ -249,11 +249,11 @@ class BinanceSpotClient:
     ) -> Any:
         """Reduce-only sell: never more than the recorded position.
 
-        Reached only from submit_testnet_order, after its environment, kill
-        switch and admin activation checks.
+        Reached only after the environment and admin activation checks. The
+        kill switch stops new risk, not exits, so it is deliberately not
+        checked here.
         """
         from decimal import Decimal
-        from .operations import kill_switch_active
         from .store import get_execution_order
         from .testnet_positions import sellable_quantity
 
@@ -274,8 +274,6 @@ class BinanceSpotClient:
         )
         if report.get("deferred_checks") or report.get("account_and_asset_filters_verified") is not True:
             raise BinanceAPIError("testnet_exchange_validation_incomplete")
-        if kill_switch_active():
-            raise BinanceAPIError("kill_switch")
         return self._request("POST", "/api/v3/order", {
             "symbol": symbol, "side": "SELL", "type": "LIMIT", "quantity": quantity,
             "price": price, "timeInForce": time_in_force, "newClientOrderId": client_order_id,

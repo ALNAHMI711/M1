@@ -220,8 +220,8 @@ def submit_paper_order(username: str, order: PaperOrder):
                     raise PaperError("paper_idempotency_conflict", 409)
                 return {**json.loads(previous["response"]), "replayed": True}
             switch = conn.execute("SELECT value FROM operational_settings WHERE key='kill_switch'").fetchone()
-            if switch and switch["value"] != "false":
-                raise PaperError("kill_switch", 423)
+            if order.side == "BUY" and switch and switch["value"] != "false":
+                raise PaperError("kill_switch", 423)  # exits remain allowed
             if order.spread_bps > 20 or order.slippage_bps > 20:
                 raise PaperError("spread_or_slippage_above_limit")
             now = _now()

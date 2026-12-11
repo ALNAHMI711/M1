@@ -11,7 +11,6 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .binance_spot import BinanceAPIError, BinanceSpotClient
-from .operations import kill_switch_active
 from .order_idempotency import order_request_fingerprint
 from .store import (
     apply_order_state,
@@ -42,7 +41,7 @@ def _quarantine(client_order_id: str, *, event_prefix: str) -> None:
 
 
 def _submit_exit(client: Any, order: dict, payload: dict) -> dict[str, Any]:
-    """Checks for a reduce-only sell. Loss limits never block closing a position."""
+    """Checks for a reduce-only sell. Neither loss limits nor the kill switch block closing a position."""
     if (
         payload.get("reduce_only") is not True or payload.get("order_type") != "LIMIT"
         or payload.get("price") is None or str(payload["price"]) != str(order["price"])
@@ -55,8 +54,7 @@ def _submit_exit(client: Any, order: dict, payload: dict) -> dict[str, Any]:
         raise SpotTestnetSubmissionError(str(exc)) from exc
     if Decimal(order["quantity"]) > available:
         raise SpotTestnetSubmissionError("testnet_exit_exceeds_position")
-    if kill_switch_active():
-        raise SpotTestnetSubmissionError("testnet_risk_rejected:kill_switch")
+    # The kill switch blocks new risk only; reducing a position stays possible.
     return _claim_and_send(client, order, payload)
 
 

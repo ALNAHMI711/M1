@@ -197,8 +197,9 @@ def test_kill_switch_blocks_new_fills_but_replay_does_not_refill():
     set_kill_switch(True, "test")
     assert submit_paper_order("alice", buy()) == {**first, "replayed": True}
     with pytest.raises(PaperError, match="kill_switch"):
-        submit_paper_order("alice", sell())
-    assert len(paper_account("alice")["recent_orders"]) == 1
+        submit_paper_order("alice", buy("paper-buy-002"))
+    assert submit_paper_order("alice", sell())["accepted"]  # exits reduce risk
+    assert len(paper_account("alice")["recent_orders"]) == 2
 
 
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "-1", "0", "0.000000001"])

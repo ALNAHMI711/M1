@@ -130,14 +130,20 @@ def test_testnet_plan_exits_through_the_gateway_with_a_marketable_limit(market):
     assert active_plans(mode="TESTNET") == []
 
 
-def test_blocked_stop_is_recorded_and_retried(market):
+def test_stop_still_executes_while_kill_switch_is_on(market):
     from app.operations import set_kill_switch
-    from app.store import recent_execution_audit
     market.bid = "89"
     set_kill_switch(True, "test")
+    assert plan_runner.run_testnet_plans(market)[0]["sold"] == "0.20"
+
+
+def test_blocked_stop_is_recorded_and_retried(market, monkeypatch):
+    from app.store import recent_execution_audit
+    market.bid = "89"
+    monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "false")
     assert plan_runner.run_testnet_plans(market)[0]["status"] == "ERROR"
     assert market.sent == [] and any(e["event"] == "TRADE_PLAN_ERROR" for e in recent_execution_audit())
-    set_kill_switch(False, "test")
+    monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
     market.bid = "105"  # the stop stays triggered after a bounce
     assert plan_runner.run_testnet_plans(market)[0]["sold"] == "0.20"
 
