@@ -33,15 +33,6 @@ class BinanceSpotConfig:
     base_url: str = TESTNET_BASE_URL
     recv_window: int = 5000
 
-    @classmethod
-    def from_env(cls, *, testnet: bool = True) -> "BinanceSpotConfig":
-        return cls(
-            api_key=os.getenv("BINANCE_API_KEY", ""),
-            api_secret=os.getenv("BINANCE_API_SECRET", ""),
-            base_url=TESTNET_BASE_URL if testnet else LIVE_BASE_URL,
-            recv_window=int(os.getenv("BINANCE_RECV_WINDOW", "5000")),
-        )
-
 
 class BinanceSpotClient:
     """Minimal official Binance Spot REST boundary.

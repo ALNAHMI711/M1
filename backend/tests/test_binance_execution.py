@@ -9,7 +9,7 @@ class FakeBinanceClient:
     execution_mode = "TESTNET"
 
     def __init__(self, config):
-        assert config.base_url == main.BinanceSpotConfig.from_env(testnet=True).base_url
+        assert config.base_url == "https://testnet.binance.vision"
 
     def my_trades(self, *, symbol, order_id):
         return []
@@ -45,6 +45,12 @@ def client(monkeypatch):
     )
     monkeypatch.setattr(main, "BinanceSpotClient", FakeBinanceClient)
     return TestClient(main.app)
+
+
+@pytest.fixture()
+def stored_credentials():
+    from app.testnet_settings import save_credentials
+    save_credentials(api_key="synthetic-testnet-key", api_secret="synthetic-testnet-secret", actor="test")
 
 
 @pytest.fixture()
@@ -88,7 +94,7 @@ def signal(mode="TESTNET", score=92, rr=2):
     }
 
 
-def test_testnet_order_endpoint_runs_risk_gate(client):
+def test_testnet_order_endpoint_runs_risk_gate(client, stored_credentials):
     token = login(client)
     response = client.post(
         "/v1/binance/spot/order-test",
@@ -106,7 +112,7 @@ def test_testnet_order_endpoint_runs_risk_gate(client):
     assert response.json()["result"]["validated"] is True
 
 
-def test_testnet_order_endpoint_rejects_live(client):
+def test_testnet_order_endpoint_rejects_live(client, stored_credentials):
     token = login(client)
     response = client.post(
         "/v1/binance/spot/order-test",
@@ -117,7 +123,7 @@ def test_testnet_order_endpoint_rejects_live(client):
     assert response.json()["detail"] == "binance_order_test_requires_testnet_mode"
 
 
-def test_testnet_order_endpoint_rejects_low_score(client):
+def test_testnet_order_endpoint_rejects_low_score(client, stored_credentials):
     token = login(client)
     response = client.post(
         "/v1/binance/spot/order-test",
@@ -129,7 +135,7 @@ def test_testnet_order_endpoint_rejects_low_score(client):
     assert "score_below_85" in response.json()["detail"]["reasons"]
 
 
-def test_testnet_order_endpoint_requires_write_scope(client):
+def test_testnet_order_endpoint_requires_write_scope(client, stored_credentials):
     response = client.post(
         "/v1/binance/spot/order-test",
         json={"signal": signal(), "quantity": "0.001"},
@@ -162,7 +168,7 @@ def test_shape_and_external_metadata_injection_rejected(client, body):
     assert response.status_code == 422
 
 
-def test_real_client_preflight_rejection_prevents_signed_call(client, monkeypatch):
+def test_real_client_preflight_rejection_prevents_signed_call(client, stored_credentials, monkeypatch):
     from app.binance_spot import BinanceSpotClient
     from test_spot_filters import metadata
     calls = []
@@ -171,8 +177,6 @@ def test_real_client_preflight_rejection_prevents_signed_call(client, monkeypatc
         return metadata()
     monkeypatch.setattr(main, "BinanceSpotClient", BinanceSpotClient)
     monkeypatch.setattr(BinanceSpotClient, "_request", transport)
-    monkeypatch.setenv("BINANCE_API_KEY", "fake-test-key")
-    monkeypatch.setenv("BINANCE_API_SECRET", "fake-test-secret")
     token = login(client)
     response = client.post("/v1/binance/spot/order-test",
         headers={"Authorization": f"Bearer {token}"},
@@ -209,8 +213,6 @@ def test_preflight_read_scope_is_available_to_viewer_without_exchange_keys(clien
         return metadata()
     monkeypatch.setattr(main, "BinanceSpotClient", BinanceSpotClient)
     monkeypatch.setattr(BinanceSpotClient, "_request", transport)
-    monkeypatch.setenv("BINANCE_API_KEY", "unused-fake-key")
-    monkeypatch.setenv("BINANCE_API_SECRET", "unused-fake-secret")
     token = create_access_token("viewer", "VIEWER")
     response = client.post("/v1/binance/spot/preflight",
         headers={"Authorization": f"Bearer {token}"},
@@ -226,8 +228,6 @@ def test_order_submit_rejected_when_settings_disabled_by_default(client, monkeyp
     monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
     monkeypatch.setenv("M1_TESTNET_ALLOWED_SYMBOLS", "BTCUSDT")
     monkeypatch.setenv("M1_TESTNET_MAX_NOTIONAL", "20")
-    monkeypatch.setenv("BINANCE_API_KEY", "synthetic-testnet-key")
-    monkeypatch.setenv("BINANCE_API_SECRET", "synthetic-testnet-secret")
     preflight_calls = []
     monkeypatch.setattr(FakeBinanceClient, "order_submission_preflight",
                         lambda self, **kwargs: preflight_calls.append(kwargs))
@@ -249,8 +249,6 @@ def test_settings_override_env_flag(client, monkeypatch):
     monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
     monkeypatch.setenv("M1_TESTNET_ALLOWED_SYMBOLS", "BTCUSDT")
     monkeypatch.setenv("M1_TESTNET_MAX_NOTIONAL", "20")
-    monkeypatch.setenv("BINANCE_API_KEY", "synthetic-testnet-key")
-    monkeypatch.setenv("BINANCE_API_SECRET", "synthetic-testnet-secret")
     token = login(client)
     response = client.post(
         "/v1/binance/spot/order-submit",
@@ -266,8 +264,6 @@ def test_order_submit_refuses_missing_credentials_before_exchange_preflight(clie
     monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
     monkeypatch.setenv("M1_TESTNET_ALLOWED_SYMBOLS", "BTCUSDT")
     monkeypatch.setenv("M1_TESTNET_MAX_NOTIONAL", "100")
-    monkeypatch.delenv("BINANCE_API_KEY", raising=False)
-    monkeypatch.delenv("BINANCE_API_SECRET", raising=False)
     enable_admin_testnet_settings()
     token = login(client)
     response = client.post(
@@ -284,8 +280,6 @@ def test_order_submit_refuses_unresolved_account_and_reference_checks(client, mo
     monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
     monkeypatch.setenv("M1_TESTNET_ALLOWED_SYMBOLS", "BTCUSDT")
     monkeypatch.setenv("M1_TESTNET_MAX_NOTIONAL", "100")
-    monkeypatch.setenv("BINANCE_API_KEY", "fake-testnet-key")
-    monkeypatch.setenv("BINANCE_API_SECRET", "fake-testnet-secret")
     from app.testnet_settings import save_credentials
     save_credentials(api_key="synthetic-submit-key", api_secret="synthetic-submit-secret", actor="test-admin")
     enable_admin_testnet_settings()
@@ -305,8 +299,6 @@ def test_order_submit_happy_path_uses_reserved_single_submission_offline(client,
     monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
     monkeypatch.setenv("M1_TESTNET_ALLOWED_SYMBOLS", "BTCUSDT")
     monkeypatch.setenv("M1_TESTNET_MAX_NOTIONAL", "100")
-    monkeypatch.setenv("BINANCE_API_KEY", "fake-testnet-key")
-    monkeypatch.setenv("BINANCE_API_SECRET", "fake-testnet-secret")
     from app.testnet_settings import save_credentials
     save_credentials(api_key="synthetic-submit-key", api_secret="synthetic-submit-secret", actor="test-admin")
     enable_admin_testnet_settings()
@@ -515,3 +507,14 @@ def test_order_submit_retry_returns_state_without_new_exchange_call(client, monk
     assert retry.status_code == 200
     assert retry.json()["submitted"] is False and retry.json()["accepted"] is True
     assert len(calls) == seen
+
+
+def test_order_test_refuses_to_run_without_stored_credentials_even_with_env_keys(client, monkeypatch):
+    monkeypatch.setenv("BINANCE_API_KEY", "env-key-must-be-ignored")
+    monkeypatch.setenv("BINANCE_API_SECRET", "env-secret-must-be-ignored")
+    token = login(client)
+    response = client.post("/v1/binance/spot/order-test", headers={"Authorization": f"Bearer {token}"},
+                           json={"signal": signal(), "order_type": "LIMIT", "quantity": "0.001",
+                                 "price": "100", "time_in_force": "GTC"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "testnet_credentials_not_configured"

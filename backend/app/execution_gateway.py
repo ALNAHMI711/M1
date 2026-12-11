@@ -121,15 +121,19 @@ def _require_testnet_enabled() -> dict:
     return settings
 
 
-def _testnet_client(client_factory: Callable) -> Any:
+def stored_testnet_config() -> BinanceSpotConfig:
+    """The only source of Binance credentials: the encrypted admin-page store."""
     try:
         api_key, api_secret = load_credentials_for_testnet()
     except RuntimeError:
         raise GatewayError(503, "testnet_credentials_not_configured") from None
     if not api_key or not api_secret:
         raise GatewayError(503, "testnet_credentials_not_configured")
-    return client_factory(BinanceSpotConfig(
-        api_key=api_key, api_secret=api_secret, base_url="https://testnet.binance.vision"))
+    return BinanceSpotConfig(api_key=api_key, api_secret=api_secret, base_url="https://testnet.binance.vision")
+
+
+def _testnet_client(client_factory: Callable) -> Any:
+    return client_factory(stored_testnet_config())
 
 
 def submit_testnet_order(

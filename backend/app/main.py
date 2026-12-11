@@ -23,6 +23,7 @@ from .http_safety import HTTPSafetyMiddleware
 from .paper import PaperOrder, PaperError, paper_account, paper_ledger_csv
 from .spot_filters import SpotFilterError
 from . import execution_gateway, plan_runner
+from .testnet_settings import credentials_status
 from .platform_admin import router as platform_admin_router
 from .trade_plan import PlanError, finish_plan, list_plans
 from .testnet_positions import PositionDataError, positions, sync_fills, unsynchronised_orders
@@ -344,7 +345,7 @@ def binance_spot_order_test(
     if request.order_type == "LIMIT" and (request.price is None or request.time_in_force is None):
         raise HTTPException(status_code=422, detail="limit_order_requires_price_and_time_in_force")
     try:
-        client = BinanceSpotClient(BinanceSpotConfig.from_env(testnet=True))
+        client = BinanceSpotClient(execution_gateway.stored_testnet_config())
         result = client.order_test(
             symbol=request.signal.symbol,
             side="BUY" if request.signal.side == "LONG" else "SELL",
@@ -354,6 +355,8 @@ def binance_spot_order_test(
             time_in_force=request.time_in_force,
             client_order_id=request.client_order_id,
         )
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except SpotFilterError as exc:
         record_execution_audit(event="SPOT_ORDER_TEST", status="REJECTED",
                                detail=str(exc), signal_id=request.signal.signal_id)
@@ -515,8 +518,8 @@ def control_readiness(user=Security(current_user, scopes=["control:read"])):
         "spot_static_preflight_available": True,
         "spot_account_and_asset_filters_verified": False,
         "tradingview_webhook_secret_configured": bool(WEBHOOK_SECRET),
-        "spot_api_key_configured": bool(os.getenv("BINANCE_API_KEY")),
-        "spot_api_secret_configured": bool(os.getenv("BINANCE_API_SECRET")),
+        "testnet_credentials_stored_encrypted": credentials_status()["present"],
+        "testnet_credentials_test_passed": credentials_status()["test_passed"],
         "live_execution_enabled": False,
         "usdm_live_execution_enabled": False,
         "coinm_live_execution_enabled": False,

@@ -26,6 +26,33 @@ def test_unsafe_destinations_are_refused(url):
         check_url(url)
 
 
+def test_connection_goes_to_the_checked_address_even_if_dns_changes(monkeypatch):
+    """Rebinding: the second answer would be private, but there is no second lookup."""
+    import app.outbound as outbound
+    answers = iter(["93.184.216.34", "10.0.0.5", "10.0.0.5"])
+    lookups, dialed = [], []
+    monkeypatch.setattr(outbound.socket, "getaddrinfo",
+                        lambda h, p, type=0: lookups.append(h) or [(2, 1, 6, "", (next(answers), p))])
+
+    def dial(address, timeout=None):
+        dialed.append(address)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(outbound.socket, "create_connection", dial)
+    with pytest.raises(OutboundError, match="connection_failed"):
+        outbound.post_json("https://rebind.example.com/v1", {}, {"Authorization": "Bearer secret"})
+    assert len(lookups) == 1 and dialed == [("93.184.216.34", 443)]
+
+
+def test_mixed_and_mapped_private_answers_are_refused(monkeypatch):
+    import app.outbound as outbound
+    for answers in (["93.184.216.34", "192.168.1.5"], ["::ffff:10.0.0.5"], ["::1"], ["169.254.169.254"]):
+        monkeypatch.setattr(outbound.socket, "getaddrinfo",
+                            lambda h, p, type=0, a=answers: [(2, 1, 6, "", (x, p)) for x in a])
+        with pytest.raises(OutboundError, match="private_address_refused"):
+            outbound.check_url("https://any.example.com/v1")
+
+
 def test_secrets_are_bound_to_their_purpose():
     sealed = seal("value", purpose="a")
     assert unseal(*sealed, purpose="a") == "value"

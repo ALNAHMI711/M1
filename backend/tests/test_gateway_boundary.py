@@ -56,3 +56,9 @@ def test_ai_and_alert_modules_cannot_trade():
         source = (APP / f"{name}.py").read_text(encoding="utf-8")
         for forbidden in ("execution_gateway", "binance_spot", "testnet_submission", "paper", "set_risk_limits"):
             assert f"import {forbidden}" not in source and f"from .{forbidden}" not in source, (name, forbidden)
+
+
+def test_no_module_reads_exchange_credentials_from_the_environment():
+    for path in APP.glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "BINANCE_API_KEY" not in text and "BINANCE_API_SECRET" not in text, path.name
