@@ -141,3 +141,133 @@ def test_security_headers_and_oversized_bodies(client):
     big = client.post("/v1/auth/token", content=b"x" * 200_000,
                       headers={"content-type": "application/x-www-form-urlencoded"})
     assert big.status_code in (400, 413, 422)
+
+
+# ---- every route, every role --------------------------------------------------
+
+PUBLIC_ROUTES = {  # no login: probes, login itself, static pages, stateless helpers, signed webhook
+    ("POST", "/v1/auth/token"), ("GET", "/health"), ("GET", "/ready"), ("GET", "/admin"),
+    ("GET", "/admin/testnet"), ("POST", "/v1/signals/validate"), ("POST", "/v1/signals/telegram/parse"),
+    ("POST", "/v1/webhooks/tradingview"),
+}
+SKIP_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+
+
+def _scopes(dependant):
+    found = set(dependant.security_scopes or [])
+    for child in dependant.dependencies:
+        found |= _scopes(child)
+    return found
+
+
+def _needs_login(dependant):
+    from app.auth import current_user
+    return dependant.call is current_user or any(_needs_login(c) for c in dependant.dependencies)
+
+
+def _routes():
+    from fastapi.routing import APIRoute
+    for route in app.routes:
+        if isinstance(route, APIRoute) and route.path not in SKIP_PATHS:
+            for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+                yield method, route.path, route.dependant
+
+
+def _url(path):
+    import re
+    return re.sub(r"\{plan_id\}", "1", re.sub(r"\{[^}]+\}", "x", path))
+
+
+def test_only_the_documented_routes_are_public():
+    open_routes = {(m, p) for m, p, d in _routes() if not _needs_login(d)}
+    assert open_routes == PUBLIC_ROUTES, open_routes ^ PUBLIC_ROUTES
+
+
+def test_every_route_enforces_its_scopes_for_every_role(monkeypatch):
+    from app.auth import ROLE_SCOPES
+    monkeypatch.setenv("M1_AUTH_SECRET", SECRET)
+    import socket
+    network = []
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: network.append(a) or (_ for _ in ()).throw(OSError("blocked")))
+    checked = 0
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for method, path, dependant in _routes():
+            if not _needs_login(dependant):
+                continue
+            required = _scopes(dependant)
+            assert client.request(method, _url(path), json={} if method in {"POST", "PUT"} else None).status_code == 401, (method, path)
+            for role, granted in ROLE_SCOPES.items():
+                status = client.request(method, _url(path), headers=headers(role),
+                                        json={} if method in {"POST", "PUT"} else None).status_code
+                if required <= set(granted):
+                    assert status not in (401, 403), (role, method, path, status)
+                else:
+                    assert status == 403, (role, method, path, status)
+                checked += 1
+    assert checked > 100 and network == []
+
+
+def test_user_cannot_read_another_users_paper_or_plans(client):
+    body = buy("owner-order-1").model_dump(mode="json")
+    assert client.post("/v1/paper/orders", headers=headers("OPERATOR", "alice"), json=body).status_code == 200
+    mine = client.get("/v1/paper/account", headers=headers("VIEWER", "alice")).json()
+    other = client.get("/v1/paper/account", headers=headers("VIEWER", "bob")).json()
+    assert len(mine["positions"]) == 1 and other["positions"] == []
+    assert "alice" not in client.get("/v1/paper/ledger.csv", headers=headers("VIEWER", "bob")).text
+
+
+# ---- recovery after the database file is lost -------------------------------------
+
+def test_recovery_after_the_database_file_is_lost(client, tmp_path, monkeypatch):
+    import base64, os
+    from pathlib import Path
+    from app import ai_providers, backup
+    from app.store import connection, database_path
+    from app.testnet_settings import get_settings, load_credentials_for_testnet, save_credentials
+    from risk_fixtures import configure_risk_limits
+
+    key = tmp_path / "backup.key"
+    key.write_text(base64.b64encode(os.urandom(32)).decode()); key.chmod(0o600)
+    monkeypatch.setenv("M1_BACKUP_KEY_FILE", str(key))
+    monkeypatch.setenv("M1_BACKUP_DIR", str(tmp_path / "backups"))
+    monkeypatch.setattr("app.outbound.socket.getaddrinfo", lambda h, p, type=0: [(2, 1, 6, "", ("93.184.216.34", p))])
+
+    admin = headers("ADMIN", "root-admin")
+    assert client.put("/v1/admin/users/trader1", headers=admin, json={
+        "role": "OPERATOR", "password": "correct-horse-battery"}).status_code == 200
+    assert client.post("/v1/paper/orders", headers=headers("OPERATOR", "trader1"),
+                       json=buy("recover-order-1").model_dump(mode="json")).status_code == 200
+    ai_providers.save_provider(name="main", kind="anthropic", base_url="https://api.example.com",
+                               model="m", api_key="sk-recover-me", enabled=True, actor="root-admin")
+    save_credentials(api_key="testnet-key", api_secret="testnet-secret", actor="root-admin")
+    configure_risk_limits()
+    with connection() as c:
+        c.execute("UPDATE app_settings SET enabled=1, manual_approval=1")
+    snapshot = backup.create_backup()
+
+    for suffix in ("", "-wal", "-shm"):  # the server's disk is gone
+        Path(database_path() + suffix).unlink(missing_ok=True)
+    fresh = headers("ADMIN", "root-admin")
+    assert client.get("/v1/admin/users", headers=fresh).json()["users"] == []
+    assert client.get("/v1/paper/account", headers=headers("VIEWER", "trader1")).json()["positions"] == []
+
+    backup.restore_backup(snapshot, force=True)  # the app recreated an empty file meanwhile
+
+    assert client.get("/v1/admin/users", headers=admin).status_code == 401  # old sessions are dead
+    login = client.post("/v1/auth/token", data={"username": "trader1", "password": "correct-horse-battery"})
+    assert login.status_code == 200
+    token = {"Authorization": "Bearer " + login.json()["access_token"]}
+    assert len(client.get("/v1/paper/account", headers=token).json()["positions"]) == 1
+    assert load_credentials_for_testnet() == ("testnet-key", "testnet-secret")
+    assert get_settings()["enabled"] is False          # Testnet is not re-enabled automatically
+    new_admin = headers("ADMIN", "root-admin")
+    assert client.get("/v1/control/kill-switch", headers=token).json()["enabled"] is True
+    assert client.get("/v1/admin/ai/providers", headers=new_admin).json()["providers"][0]["has_key"] is True
+    from app.secret_box import unseal
+    with connection() as c:
+        row = c.execute("SELECT * FROM ai_providers").fetchone()
+    assert unseal(row["key_ciphertext"], row["key_nonce"], purpose="ai:main") == "sk-recover-me"
+    blocked = client.post("/v1/paper/orders", headers=token, json=buy("recover-order-2").model_dump(mode="json"))
+    assert blocked.status_code >= 400                  # new entries wait for a human
+    assert client.put("/v1/control/kill-switch", headers=new_admin, json={"enabled": False}).status_code == 200
+    assert client.post("/v1/paper/orders", headers=token, json=buy("recover-order-2").model_dump(mode="json")).status_code in (200, 409)
