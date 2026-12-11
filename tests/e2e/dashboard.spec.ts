@@ -13,7 +13,6 @@ test('Arabic dashboard: login, live status, kill switch round trip, hidden-secre
   await page.getByRole('button', { name: 'دخول' }).click();
   await expect(page.locator('#status')).toContainText('LIVE');
   await expect(page.locator('#status')).toContainText('مغلق');
-  page.once('dialog', d => d.accept());
   await page.locator('#ksOn').click();
   await expect(page.locator('#status')).toContainText('مفعّل');
   page.once('dialog', d => d.accept());
