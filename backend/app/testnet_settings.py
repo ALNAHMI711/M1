@@ -8,9 +8,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from .store import connection
 
-MIGRATION_VERSION=5
-MIGRATION_NAME="0005_trade_plans"
-MIGRATIONS=((1,"0001_testnet_settings"),(2,"0002_testnet_daily_reservations"),(3,"0003_testnet_risk_limits"),(4,"0004_testnet_fills_and_risk_ledger"),(5,"0005_trade_plans"))
+MIGRATION_VERSION=6
+MIGRATION_NAME="0006_platform_services"
+MIGRATIONS=((1,"0001_testnet_settings"),(2,"0002_testnet_daily_reservations"),(3,"0003_testnet_risk_limits"),(4,"0004_testnet_fills_and_risk_ledger"),(5,"0005_trade_plans"),(6,"0006_platform_services"))
 KEY_VERSION=1
 DEFAULT_KEY_FILE="/run/secrets/m1_testnet_encryption_key"
 ALLOWED_SYMBOLS={"BTCUSDT","ETHUSDT"}

@@ -7,6 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
+from . import alerts
 from .binance_spot import BinanceSpotClient
 from .plan_runner import run_testnet_plans
 
@@ -24,8 +25,13 @@ def main() -> int:
                 if result.get("sold") not in (None, "0") or result["status"] != "ACTIVE":
                     print(result, flush=True)
             HEARTBEAT.touch()
+            alerts.record_heartbeat()
         except Exception as exc:  # keep protecting positions on the next pass
             print(f"monitor_pass_failed {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        try:  # alerts go out even when a monitoring pass failed
+            alerts.dispatch()
+        except Exception as exc:
+            print(f"alert_dispatch_failed {type(exc).__name__}", file=sys.stderr, flush=True)
         stop.wait(interval)
     return 0
 

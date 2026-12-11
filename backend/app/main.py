@@ -23,6 +23,7 @@ from .http_safety import HTTPSafetyMiddleware
 from .paper import PaperOrder, PaperError, paper_account, paper_ledger_csv
 from .spot_filters import SpotFilterError
 from . import execution_gateway, plan_runner
+from .platform_admin import router as platform_admin_router
 from .trade_plan import PlanError, finish_plan, list_plans
 from .testnet_positions import PositionDataError, positions, sync_fills, unsynchronised_orders
 from .testnet_risk import recent_risk_ledger
@@ -544,3 +545,4 @@ def control_readiness(user=Security(current_user, scopes=["control:read"])):
 # Server-side administration API; no browser UI in this change.
 from .testnet_admin import router as testnet_admin_router
 app.include_router(testnet_admin_router)
+app.include_router(platform_admin_router)

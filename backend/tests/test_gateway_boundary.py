@@ -49,3 +49,10 @@ def test_only_the_spot_client_can_post_orders():
 def test_routes_do_not_send_orders_themselves():
     source = (APP / "main.py").read_text(encoding="utf-8")
     assert "client.submit_testnet_order" not in source
+
+
+def test_ai_and_alert_modules_cannot_trade():
+    for name in ("ai_providers", "alerts", "outbound", "platform_admin"):
+        source = (APP / f"{name}.py").read_text(encoding="utf-8")
+        for forbidden in ("execution_gateway", "binance_spot", "testnet_submission", "paper", "set_risk_limits"):
+            assert f"import {forbidden}" not in source and f"from .{forbidden}" not in source, (name, forbidden)
