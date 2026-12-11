@@ -197,8 +197,9 @@ def test_kill_switch_blocks_new_fills_but_replay_does_not_refill():
     set_kill_switch(True, "test")
     assert submit_paper_order("alice", buy()) == {**first, "replayed": True}
     with pytest.raises(PaperError, match="kill_switch"):
-        submit_paper_order("alice", sell())
-    assert len(paper_account("alice")["recent_orders"]) == 1
+        submit_paper_order("alice", buy("paper-buy-002"))
+    assert submit_paper_order("alice", sell())["accepted"]  # exits reduce risk
+    assert len(paper_account("alice")["recent_orders"]) == 2
 
 
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "-1", "0", "0.000000001"])
@@ -235,7 +236,8 @@ def test_restart_and_backup_restore_preserve_paper_ledger(tmp_path, monkeypatch)
     assert Decimal(paper_account("alice")["positions"][0]["quantity"]) == 1
     assert submit_paper_order("alice", buy())["replayed"]
     with pytest.raises(PaperError, match="kill_switch"):
-        submit_paper_order("alice", sell())
+        submit_paper_order("alice", buy("restored-new-entry"))
+    assert submit_paper_order("alice", sell())["accepted"]  # a restored server may still reduce risk
 
 
 def test_seed_cannot_be_reset_by_environment_change(monkeypatch):

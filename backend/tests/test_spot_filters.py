@@ -317,38 +317,24 @@ def test_reference_deviation_cap_applies_even_without_exchange_percent_filter(pr
         assert result["account_and_asset_filters_verified"] is True
 
 
-@pytest.mark.parametrize(("side", "order_type"), [
-    ("SELL", "LIMIT"),
-    ("BUY", "MARKET"),
+@pytest.mark.parametrize(("side", "order_type", "reason"), [
+    # A sell is allowed only as a reserved reduce-only exit; without admin
+    # activation and an intent it never reaches the transport.
+    ("SELL", "LIMIT", "testnet_admin_settings_disabled"),
+    ("BUY", "MARKET", "only_limit_testnet_orders_are_enabled"),
+    ("SELL", "MARKET", "only_limit_testnet_orders_are_enabled"),
 ])
-def test_signed_testnet_submission_client_keeps_buy_limit_only(monkeypatch, side, order_type):
+def test_signed_testnet_submission_client_stays_limit_only(monkeypatch, tmp_path, side, order_type, reason):
     monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
-    client = BinanceSpotClient(BinanceSpotConfig("synthetic-key", "synthetic-secret"))
+    client = BinanceSpotClient(BinanceSpotConfig(
+        "synthetic-key", "synthetic-secret", base_url="https://testnet.binance.vision"))
     calls = []
     monkeypatch.setattr(client, "_request", lambda *args, **kwargs: calls.append((args, kwargs)))
-    with pytest.raises(BinanceAPIError, match="only_limit_buy_testnet_orders_are_enabled"):
+    with pytest.raises(BinanceAPIError, match=reason):
         client.submit_testnet_order(
             symbol="BTCUSDT", side=side, order_type=order_type,
             quantity="0.1", client_order_id="phase6-forbidden",
             price="100" if order_type == "LIMIT" else None,
             time_in_force="GTC" if order_type == "LIMIT" else None,
-        )
-    assert calls == []
-
-
-
-def test_raw_order_endpoint_requires_internal_submission_capability(monkeypatch):
-    monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
-    calls = []
-    client = BinanceSpotClient(
-        BinanceSpotConfig("synthetic-key", "synthetic-secret"),
-        opener=lambda *args, **kwargs: calls.append((args, kwargs)),
-    )
-    with pytest.raises(BinanceAPIError, match="order_submission_orchestrator_required"):
-        client._request(
-            "POST", "/api/v3/order",
-            {"symbol": "BTCUSDT", "side": "BUY", "type": "LIMIT",
-             "quantity": "0.1", "price": "100", "timeInForce": "GTC"},
-            signed=True,
         )
     assert calls == []

@@ -33,15 +33,6 @@ class BinanceSpotConfig:
     base_url: str = TESTNET_BASE_URL
     recv_window: int = 5000
 
-    @classmethod
-    def from_env(cls, *, testnet: bool = True) -> "BinanceSpotConfig":
-        return cls(
-            api_key=os.getenv("BINANCE_API_KEY", ""),
-            api_secret=os.getenv("BINANCE_API_SECRET", ""),
-            base_url=TESTNET_BASE_URL if testnet else LIVE_BASE_URL,
-            recv_window=int(os.getenv("BINANCE_RECV_WINDOW", "5000")),
-        )
-
 
 class BinanceSpotClient:
     """Minimal official Binance Spot REST boundary.
@@ -75,6 +66,7 @@ class BinanceSpotClient:
             ("GET", "/api/v3/ping"), ("GET", "/api/v3/exchangeInfo"),
             ("GET", "/api/v3/account"), ("GET", "/api/v3/order"),
             ("GET", "/api/v3/openOrders"), ("GET", "/api/v3/avgPrice"),
+            ("GET", "/api/v3/ticker/bookTicker"), ("GET", "/api/v3/myTrades"),
             ("POST", "/api/v3/order/test"),
         }
         if os.getenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "false").lower() == "true":
@@ -161,6 +153,12 @@ class BinanceSpotClient:
         params = {"symbol": symbol.upper()} if symbol else None
         return self._request("GET", "/api/v3/openOrders", params, signed=True)
 
+    def book_ticker(self, *, symbol: str) -> Any:
+        return self._request("GET", "/api/v3/ticker/bookTicker", {"symbol": symbol.upper()})
+
+    def my_trades(self, *, symbol: str, order_id: int) -> Any:
+        return self._request("GET", "/api/v3/myTrades", {"symbol": symbol.upper(), "orderId": order_id}, signed=True)
+
     def average_price(self, *, symbol: str) -> Any:
         return self._request("GET", "/api/v3/avgPrice", {"symbol": symbol.upper()})
 
@@ -236,6 +234,42 @@ class BinanceSpotClient:
             params["newClientOrderId"] = client_order_id
         return self._request("POST", "/api/v3/order/test", params, signed=True)
 
+    def _submit_testnet_exit(
+        self, *, symbol: str, quantity: str, price: str | None,
+        time_in_force: str | None, client_order_id: str,
+    ) -> Any:
+        """Reduce-only sell: never more than the recorded position.
+
+        Reached only after the environment and admin activation checks. The
+        kill switch stops new risk, not exits, so it is deliberately not
+        checked here.
+        """
+        from decimal import Decimal
+        from .store import get_execution_order
+        from .testnet_positions import sellable_quantity
+
+        intent = get_execution_order(client_order_id)
+        if (
+            intent is None or intent.get("status") != "SENDING"
+            or intent.get("mode") != "TESTNET" or intent.get("market") != "SPOT"
+            or intent.get("side") != "SELL" or intent.get("symbol") != symbol
+            or str(intent.get("quantity")) != str(quantity)
+            or str(intent.get("price")) != str(price)
+        ):
+            raise BinanceAPIError("reserved_testnet_order_intent_required")
+        if Decimal(quantity) > sellable_quantity(symbol, exclude=client_order_id):
+            raise BinanceAPIError("testnet_exit_exceeds_position")
+        report = self.order_submission_preflight(
+            symbol=symbol, side="SELL", order_type="LIMIT", quantity=quantity,
+            price=price, time_in_force=time_in_force,
+        )
+        if report.get("deferred_checks") or report.get("account_and_asset_filters_verified") is not True:
+            raise BinanceAPIError("testnet_exchange_validation_incomplete")
+        return self._request("POST", "/api/v3/order", {
+            "symbol": symbol, "side": "SELL", "type": "LIMIT", "quantity": quantity,
+            "price": price, "timeInForce": time_in_force, "newClientOrderId": client_order_id,
+        }, signed=True, submission_capability=_ORDER_SUBMISSION_CAPABILITY)
+
     def submit_testnet_order(
         self,
         *,
@@ -259,8 +293,8 @@ class BinanceSpotClient:
             raise BinanceAPIError("testnet_order_submission_disabled")
         if self.execution_mode != "TESTNET":
             raise BinanceAPIError("testnet_client_required")
-        if side.upper() != "BUY" or order_type.upper() != "LIMIT":
-            raise BinanceAPIError("only_limit_buy_testnet_orders_are_enabled")
+        if side.upper() not in {"BUY", "SELL"} or order_type.upper() != "LIMIT":
+            raise BinanceAPIError("only_limit_testnet_orders_are_enabled")
         if not self.config.api_key or not self.config.api_secret:
             raise BinanceAPIError("missing_binance_credentials")
         if not isinstance(client_order_id, str) or not client_order_id.strip():
@@ -276,6 +310,11 @@ class BinanceSpotClient:
         settings = get_settings()
         if not settings["enabled"] or not settings["manual_approval"] or not settings["credentials_test_passed"]:
             raise BinanceAPIError("testnet_admin_settings_disabled")
+        if side.upper() == "SELL":
+            return self._submit_testnet_exit(
+                symbol=symbol, quantity=quantity, price=price,
+                time_in_force=time_in_force, client_order_id=client_order_id,
+            )
         if symbol not in set(settings["allowed_symbols"]):
             raise BinanceAPIError("testnet_symbol_not_allowlisted")
         try:

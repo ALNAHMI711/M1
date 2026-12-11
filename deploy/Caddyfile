@@ -9,7 +9,7 @@
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
         -Server
     }
-    @api path /v1/* /health /ready /docs /openapi.json /docs/*
+    @api path /admin /admin/* /v1/* /health /ready /docs /openapi.json /docs/*
     handle @api {
         reverse_proxy backend:8000 {
             header_up Host backend:8000

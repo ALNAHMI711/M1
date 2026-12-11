@@ -1,0 +1,37 @@
+# Automatic encrypted backups:
+#   docker compose -f compose.yaml -f compose.backup.yaml up -d
+services:
+  backup:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "app.backup", "run"]
+    network_mode: none
+    environment:
+      M1_DB_PATH: /data/m1.sqlite3
+      M1_BACKUP_DIR: /backups
+      M1_BACKUP_KEY_FILE: /run/secrets/m1_backup_key
+      M1_BACKUP_INTERVAL_SECONDS: ${M1_BACKUP_INTERVAL_SECONDS:-86400}
+      M1_BACKUP_KEEP: ${M1_BACKUP_KEEP:-14}
+    secrets:
+      - m1_backup_key
+    volumes:
+      - m1-data:/data
+      - m1-backups:/backups
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.backup", "check", "--max-age", "${M1_BACKUP_MAX_AGE_SECONDS:-90000}"]
+      interval: 60s
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+secrets:
+  m1_backup_key:
+    file: ${M1_BACKUP_KEY_FILE:?Set M1_BACKUP_KEY_FILE to a protected key file outside the repository}
+
+volumes:
+  m1-backups:

@@ -16,15 +16,18 @@ from .binance_spot import BinanceAPIError, BinanceSpotClient, BinanceSpotConfig
 from .recovery import recover_spot_orders
 from .store import (
     record_signal, recent_execution_audit, record_execution_audit,
-    reserve_spot_testnet_order_intent,
 )
 from .telegram import parse_telegram_signal
 from .operations import check_database, kill_switch_active, set_kill_switch
 from .http_safety import HTTPSafetyMiddleware
-from .paper import PaperOrder, PaperError, paper_account, submit_paper_order, paper_ledger_csv
+from .paper import PaperOrder, PaperError, paper_account, paper_ledger_csv
 from .spot_filters import SpotFilterError
-from .order_idempotency import order_request_fingerprint
-from .testnet_submission import submit_reserved_spot_testnet_order
+from . import execution_gateway, plan_runner
+from .testnet_settings import credentials_status
+from .platform_admin import router as platform_admin_router
+from .trade_plan import PlanError, finish_plan, list_plans
+from .testnet_positions import PositionDataError, positions, sync_fills, unsynchronised_orders
+from .testnet_risk import recent_risk_ledger
 
 app = FastAPI(title="ALNAHMI M1 Trading Control Plane", version="0.8.0")
 app.add_middleware(HTTPSafetyMiddleware)
@@ -206,9 +209,90 @@ def get_paper_account(user=Security(current_user, scopes=["paper:read"])):
 @app.post("/v1/paper/orders")
 def paper_order(order: PaperOrder, user=Security(current_user, scopes=["paper:write"])):
     try:
-        return submit_paper_order(user.username, order)
+        return execution_gateway.submit_paper(user.username, order)
     except PaperError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"accepted": False, "reason": exc.reason}) from exc
+
+
+class PlanTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    price: Decimal = Field(gt=0, allow_inf_nan=False)
+    percent: Decimal = Field(gt=0, le=100, allow_inf_nan=False)
+
+
+class TradePlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["PAPER", "TESTNET"]
+    symbol: str = Field(pattern=r"^[A-Z0-9]{2,16}USDT$")
+    stop_loss: Decimal = Field(gt=0, allow_inf_nan=False)
+    targets: list[PlanTarget] = Field(min_length=1, max_length=7)
+    breakeven_after: int | None = Field(default=None, ge=1, le=7)
+    trailing_percent: Decimal | None = Field(default=None, gt=0, lt=50, allow_inf_nan=False)
+    trailing_after: int = Field(default=0, ge=0, le=7)
+
+
+class PaperTick(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    symbol: str = Field(pattern=r"^[A-Z0-9]{2,16}USDT$")
+    price: Decimal = Field(gt=0, max_digits=20, decimal_places=8, allow_inf_nan=False)
+
+
+def _require_scope_for(mode: str, user) -> None:
+    if mode == "TESTNET" and "control:write" not in user.scopes:
+        raise HTTPException(status_code=403, detail="insufficient_scope")
+
+
+@app.post("/v1/trade-plans")
+def create_trade_plan(request: TradePlanRequest, user=Security(current_user, scopes=["paper:write"])):
+    _require_scope_for(request.mode, user)
+    try:
+        plan_id = plan_runner.create_plan(
+            mode=request.mode, owner=user.username, symbol=request.symbol,
+            stop_loss=request.stop_loss, targets=[t.model_dump() for t in request.targets],
+            breakeven_after=request.breakeven_after, trailing_percent=request.trailing_percent,
+            trailing_after=request.trailing_after)
+    except (PlanError, PositionDataError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    record_execution_audit(event="TRADE_PLAN_CREATED", status=request.mode,
+                           detail=f"plan:{plan_id};actor:{user.username}")
+    return {"plan_id": plan_id, "status": "ACTIVE"}
+
+
+@app.get("/v1/trade-plans")
+def get_trade_plans(user=Security(current_user, scopes=["paper:read"])):
+    return {"plans": list_plans(user.username)}
+
+
+@app.post("/v1/trade-plans/{plan_id}/cancel")
+def cancel_trade_plan(plan_id: int, user=Security(current_user, scopes=["paper:write"])):
+    plan = next((p for p in list_plans(user.username) if p["id"] == plan_id), None)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="plan_not_found")
+    _require_scope_for(plan["mode"], user)
+    if not finish_plan(plan_id, "CANCELLED"):
+        raise HTTPException(status_code=409, detail="plan_not_active")
+    record_execution_audit(event="TRADE_PLAN_CANCELLED", status=plan["mode"],
+                           detail=f"plan:{plan_id};actor:{user.username}")
+    return {"plan_id": plan_id, "status": "CANCELLED"}
+
+
+@app.post("/v1/paper/trade-plans/tick")
+def tick_paper_plan(tick: PaperTick, user=Security(current_user, scopes=["paper:write"])):
+    try:
+        return plan_runner.tick_paper(user.username, tick.symbol, tick.price)
+    except PlanError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PaperError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"accepted": False, "reason": exc.reason}) from exc
+
+
+@app.post("/v1/binance/spot/trade-plans/run")
+def run_trade_plans(user=Security(current_user, scopes=["control:write"])):
+    """One monitoring pass; the monitor service does this continuously."""
+    try:
+        return {"results": plan_runner.run_testnet_plans(BinanceSpotClient)}
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @app.get("/v1/paper/ledger.csv")
@@ -261,7 +345,7 @@ def binance_spot_order_test(
     if request.order_type == "LIMIT" and (request.price is None or request.time_in_force is None):
         raise HTTPException(status_code=422, detail="limit_order_requires_price_and_time_in_force")
     try:
-        client = BinanceSpotClient(BinanceSpotConfig.from_env(testnet=True))
+        client = BinanceSpotClient(execution_gateway.stored_testnet_config())
         result = client.order_test(
             symbol=request.signal.symbol,
             side="BUY" if request.signal.side == "LONG" else "SELL",
@@ -271,6 +355,8 @@ def binance_spot_order_test(
             time_in_force=request.time_in_force,
             client_order_id=request.client_order_id,
         )
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except SpotFilterError as exc:
         record_execution_audit(event="SPOT_ORDER_TEST", status="REJECTED",
                                detail=str(exc), signal_id=request.signal.signal_id)
@@ -289,117 +375,82 @@ def binance_spot_order_submit(
     request: BinanceSpotOrderTest,
     user=Security(current_user, scopes=["control:write"]),
 ):
-    """Submit one idempotently reserved Spot order to Testnet only.
+    """Submit one Spot order to Testnet through the execution gateway."""
+    try:
+        return execution_gateway.submit_testnet_order(
+            request, actor=user.username, risk_check=risk_check,
+            client_factory=BinanceSpotClient,
+        )
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    Disabled by default. Current preflight intentionally blocks any unresolved
-    reference-price or account/asset validation. No LIVE route is provided.
-    """
-    if os.getenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "false").lower() != "true":
-        raise HTTPException(status_code=503, detail="testnet_order_submission_disabled")
-    # Encrypted admin settings are authoritative; owner review is required
-    # before activation. Environment flags alone can never enable order placement.
-    from .testnet_settings import get_settings, load_credentials_for_testnet
-    admin_settings = get_settings()
-    if not admin_settings["enabled"] or not admin_settings["manual_approval"] or not admin_settings["credentials_test_passed"]:
-        raise HTTPException(status_code=503, detail="testnet_admin_settings_disabled")
-    if request.signal.mode != "TESTNET":
-        raise HTTPException(status_code=400, detail="testnet_mode_required")
-    if request.signal.side != "LONG" or request.order_type != "LIMIT":
-        raise HTTPException(status_code=422, detail="only_limit_buy_testnet_orders_are_enabled")
-    if not request.client_order_id:
-        raise HTTPException(status_code=422, detail="client_order_id_required")
-    accepted, reasons = risk_check(request.signal)
-    if not accepted:
-        raise HTTPException(status_code=422, detail={"accepted": False, "reasons": reasons})
-    allowlist = set(admin_settings["allowed_symbols"])
-    try:
-        maximum_notional = Decimal(admin_settings["max_order_notional"])
-        daily_limit = Decimal(admin_settings["max_daily_notional"])
-        order_notional = Decimal(request.quantity) * Decimal(str(request.price))
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="testnet_order_limits_invalid") from exc
-    if request.signal.symbol not in allowlist:
-        raise HTTPException(status_code=422, detail="testnet_symbol_not_allowlisted")
-    if not maximum_notional.is_finite() or maximum_notional <= 0 or order_notional > maximum_notional:
-        raise HTTPException(status_code=422, detail="testnet_order_notional_limit")
-    side = "BUY"
-    try:
-        stored_api_key, stored_api_secret = load_credentials_for_testnet()
-    except RuntimeError:
-        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured") from None
-    config = BinanceSpotConfig(api_key=stored_api_key, api_secret=stored_api_secret, base_url="https://testnet.binance.vision")
-    if not config.api_key or not config.api_secret:
-        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured")
-    client = BinanceSpotClient(config)
-    try:
-        report = client.order_submission_preflight(
-            symbol=request.signal.symbol, side=side, order_type=request.order_type,
-            quantity=request.quantity, price=request.price,
-            time_in_force=request.time_in_force,
-        )
-    except SpotFilterError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except BinanceAPIError as exc:
-        raise HTTPException(status_code=502, detail="testnet_metadata_unavailable") from exc
-    if report.get("deferred_checks") or report.get("account_and_asset_filters_verified") is not True:
-        raise HTTPException(status_code=409, detail="testnet_exchange_validation_incomplete")
-    from .testnet_settings import reserve_daily_notional
-    try:
-        daily_reserved = reserve_daily_notional(
-            client_order_id=request.client_order_id, notional=order_notional, daily_limit=daily_limit,
-        )
-    except ValueError:
-        raise HTTPException(status_code=503, detail="testnet_order_limits_invalid") from None
-    if not daily_reserved:
-        raise HTTPException(status_code=422, detail="testnet_daily_notional_limit")
 
-    payload = {
-        "client_order_id": request.client_order_id,
-        "signal_id": request.signal.signal_id,
-        "symbol": request.signal.symbol,
-        "side": side,
-        "mode": "TESTNET",
-        "market": "SPOT",
-        "order_type": request.order_type,
-        "quantity": request.quantity,
-        "price": request.price,
-        "time_in_force": request.time_in_force,
-        "signal": request.signal.model_dump(mode="json"),
-    }
-    fingerprint = order_request_fingerprint(payload)
+class TestnetCloseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_order_id: str = Field(min_length=8, max_length=36, pattern=r"^[A-Za-z0-9._:-]+$")
+    symbol: Literal["BTCUSDT", "ETHUSDT"]
+    quantity: str = Field(min_length=1, max_length=32, pattern=r"^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$")
+    price: str = Field(min_length=1, max_length=32, pattern=r"^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$")
+    time_in_force: Literal["GTC", "IOC", "FOK"] = "GTC"
+
+
+@app.post("/v1/binance/spot/positions/close")
+def binance_spot_close(request: TestnetCloseRequest, user=Security(current_user, scopes=["control:write"])):
+    """Sell part or all of a recorded Testnet position."""
     try:
-        created, order = reserve_spot_testnet_order_intent(
-            client_order_id=request.client_order_id,
-            signal_id=request.signal.signal_id,
-            symbol=request.signal.symbol,
-            side=side,
-            quantity=request.quantity,
-            price=request.price,
-            request_fingerprint=fingerprint,
-            request_payload=payload,
+        return execution_gateway.close_testnet_position(
+            **request.model_dump(), actor=user.username, reason="manual",
+            client_factory=BinanceSpotClient,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail="client_order_id_conflict") from exc
-    if not created:
-        return {
-            "accepted": True, "submitted": False, "mode": "TESTNET",
-            "market": "SPOT", "status": order["status"],
-            "reason": "duplicate_intent_not_resubmitted", "live_enabled": False,
-        }
-    result = submit_reserved_spot_testnet_order(client, request.client_order_id)
-    return {
-        "accepted": True, **result, "mode": "TESTNET", "market": "SPOT",
-        "live_enabled": False, "production_readiness": False,
-        "user": user.username,
-    }
+    except execution_gateway.GatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/v1/binance/spot/positions")
+def binance_spot_positions(user=Security(current_user, scopes=["control:read"])):
+    """Positions from recorded fills. Unrealised PnL needs a live quote."""
+    try:
+        book = positions()
+    except PositionDataError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    pending = unsynchronised_orders()
+    quotes = BinanceSpotClient(BinanceSpotConfig("", "", base_url="https://testnet.binance.vision"))
+    result = []
+    for symbol, position in sorted(book.items()):
+        try:
+            bid = Decimal(quotes.book_ticker(symbol=symbol)["bidPrice"])
+            unrealised = str(position["quantity"] * bid - position["cost"])
+        except Exception:
+            unrealised = None
+        result.append({"symbol": symbol, **{k: str(v) for k, v in position.items()},
+                       "unrealized": unrealised})
+    return {"mode": "TESTNET", "positions": result, "synchronized": not pending,
+            "unsynchronized_orders": [o["client_order_id"] for o in pending]}
+
+
+@app.get("/v1/binance/spot/risk-ledger")
+def binance_spot_risk_ledger(limit: int = Query(50, ge=1, le=500), user=Security(current_user, scopes=["control:read"])):
+    return {"entries": recent_risk_ledger(limit)}
 
 
 @app.post("/v1/binance/spot/recover")
 def binance_spot_recover(include_quarantined: bool = False, user=Security(current_user, scopes=["control:write"])):
     """Reconcile pending Spot state; this endpoint never places an order."""
+    # Reconcile with the same encrypted credentials used for submission. Fail
+    # before touching local order state when they cannot be loaded.
+    from .testnet_settings import load_credentials_for_testnet
     try:
-        client = BinanceSpotClient(BinanceSpotConfig.from_env(testnet=True))
+        api_key, api_secret = load_credentials_for_testnet()
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured") from None
+    if not api_key or not api_secret:
+        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured")
+    try:
+        client = BinanceSpotClient(BinanceSpotConfig(
+            api_key=api_key, api_secret=api_secret, base_url="https://testnet.binance.vision",
+        ))
         result = recover_spot_orders(client, include_quarantined=include_quarantined)
+        result = {**result, "fills": sync_fills(client)}
     except BinanceAPIError as exc:
         raise HTTPException(status_code=502, detail="binance_recovery_failed") from exc
     return {"mode": "TESTNET", "order_placement": False, "result": result, "user": user.username}
@@ -467,8 +518,8 @@ def control_readiness(user=Security(current_user, scopes=["control:read"])):
         "spot_static_preflight_available": True,
         "spot_account_and_asset_filters_verified": False,
         "tradingview_webhook_secret_configured": bool(WEBHOOK_SECRET),
-        "spot_api_key_configured": bool(os.getenv("BINANCE_API_KEY")),
-        "spot_api_secret_configured": bool(os.getenv("BINANCE_API_SECRET")),
+        "testnet_credentials_stored_encrypted": credentials_status()["present"],
+        "testnet_credentials_test_passed": credentials_status()["test_passed"],
         "live_execution_enabled": False,
         "usdm_live_execution_enabled": False,
         "coinm_live_execution_enabled": False,
@@ -497,3 +548,4 @@ def control_readiness(user=Security(current_user, scopes=["control:read"])):
 # Server-side administration API; no browser UI in this change.
 from .testnet_admin import router as testnet_admin_router
 app.include_router(testnet_admin_router)
+app.include_router(platform_admin_router)
