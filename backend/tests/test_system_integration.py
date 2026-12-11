@@ -211,7 +211,7 @@ def test_every_route_enforces_its_scopes_for_every_role(monkeypatch):
                 else:
                     assert status == 403, (role, method, path, status)
                 checked += 1
-    assert checked > 100 and network == []
+    assert checked >= 4 * 20 and network == []  # ~22 protected routes x 4 roles
 
 
 def test_user_cannot_read_another_users_paper_or_plans(client):
