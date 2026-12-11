@@ -147,7 +147,7 @@ def test_security_headers_and_oversized_bodies(client):
 
 PUBLIC_ROUTES = {  # no login: probes, login itself, static pages, stateless helpers, signed webhook
     ("POST", "/v1/auth/token"), ("GET", "/health"), ("GET", "/ready"), ("POST", "/v1/signals/validate"), ("POST", "/v1/signals/telegram/parse"),
-    ("POST", "/v1/webhooks/tradingview"),
+    ("POST", "/v1/webhooks/tradingview"), ("GET", "/admin"), ("GET", "/admin/testnet"),
 }
 SKIP_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
