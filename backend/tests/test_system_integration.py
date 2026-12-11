@@ -146,8 +146,7 @@ def test_security_headers_and_oversized_bodies(client):
 # ---- every route, every role --------------------------------------------------
 
 PUBLIC_ROUTES = {  # no login: probes, login itself, static pages, stateless helpers, signed webhook
-    ("POST", "/v1/auth/token"), ("GET", "/health"), ("GET", "/ready"), ("GET", "/admin"),
-    ("GET", "/admin/testnet"), ("POST", "/v1/signals/validate"), ("POST", "/v1/signals/telegram/parse"),
+    ("POST", "/v1/auth/token"), ("GET", "/health"), ("GET", "/ready"), ("POST", "/v1/signals/validate"), ("POST", "/v1/signals/telegram/parse"),
     ("POST", "/v1/webhooks/tradingview"),
 }
 SKIP_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
@@ -175,6 +174,13 @@ def _routes():
 def _url(path):
     import re
     return re.sub(r"\{plan_id\}", "1", re.sub(r"\{[^}]+\}", "x", path))
+
+
+def test_admin_pages_are_static_html_without_secrets(client):
+    for path in ("/admin", "/admin/testnet"):
+        page = client.get(path)
+        assert page.status_code == 200 and "text/html" in page.headers["content-type"]
+        assert page.headers.get("cache-control", "no-store") and 'dir="rtl"' in page.text
 
 
 def test_only_the_documented_routes_are_public():
