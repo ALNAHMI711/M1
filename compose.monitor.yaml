@@ -1,0 +1,28 @@
+# Testnet exit-plan monitor (take profit, stop loss, trailing):
+#   docker compose -f compose.yaml -f compose.monitor.yaml up -d
+services:
+  monitor:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "app.position_monitor"]
+    env_file: .env
+    environment:
+      M1_DB_PATH: /data/m1.sqlite3
+      M1_TESTNET_ENCRYPTION_KEY_FILE: /run/secrets/m1_testnet_encryption_key
+      M1_MONITOR_INTERVAL_SECONDS: ${M1_MONITOR_INTERVAL_SECONDS:-15}
+    secrets:
+      - source: m1_testnet_encryption_key
+        target: m1_testnet_encryption_key
+    volumes:
+      - m1-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time;assert time.time()-os.path.getmtime('/tmp/m1-monitor-heartbeat')<120"]
+      interval: 60s
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
