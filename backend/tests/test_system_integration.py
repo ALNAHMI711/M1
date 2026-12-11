@@ -167,10 +167,16 @@ def _needs_login(dependant):
 
 def _routes():
     from fastapi.routing import APIRoute
-    for route in app.routes:
+    from app.platform_admin import router as platform_router
+    from app.testnet_admin import router as testnet_router
+    seen = set()
+    # Included routers are listed explicitly: newer FastAPI versions keep them out of app.routes.
+    for route in [*app.routes, *platform_router.routes, *testnet_router.routes]:
         if isinstance(route, APIRoute) and route.path not in SKIP_PATHS:
             for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
-                yield method, route.path, route.dependant
+                if (method, route.path) not in seen:
+                    seen.add((method, route.path))
+                    yield method, route.path, route.dependant
 
 
 def _url(path):
@@ -211,7 +217,7 @@ def test_every_route_enforces_its_scopes_for_every_role(monkeypatch):
                 else:
                     assert status == 403, (role, method, path, status)
                 checked += 1
-    assert checked >= 4 * 20 and network == []  # ~22 protected routes x 4 roles
+    assert checked >= 4 * 40 and network == []  # every protected route x 4 roles
 
 
 def test_user_cannot_read_another_users_paper_or_plans(client):
