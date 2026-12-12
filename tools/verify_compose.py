@@ -42,6 +42,34 @@ def wait_ready():
     raise RuntimeError("compose_backend_not_ready")
 
 
+def verify_rate_limit_through_proxy():
+    """Forged headers share one bucket; a second real client has its own."""
+    statuses = []
+    for attempt in range(25):
+        req = urllib.request.Request(
+            BASE + "/v1/auth/token", method="POST",
+            data=urllib.parse.urlencode({"username": "nobody", "password": "wrong"}).encode(),
+            headers={"X-Forwarded-For": f"203.0.113.{attempt}",
+                     "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                statuses.append(response.status)
+        except urllib.error.HTTPError as exc:
+            statuses.append(exc.code)
+    assert 429 in statuses, ("forged_forwarded_for_bypassed_login_limit", statuses)
+    other = (
+        "import urllib.request,urllib.error\n"
+        "try: urllib.request.urlopen('http://web/v1/auth/token',data=b'username=nobody&password=wrong',timeout=10)\n"
+        "except urllib.error.HTTPError as e: print(e.code)\n"
+    )
+    result = subprocess.run(
+        ["docker", "compose", "exec", "-T", "backend", "python", "-c", other],
+        check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.strip() == "401", ("second_client_shares_bucket", result.stdout)
+
+
 def main():
     if os.getenv("M1_COMPOSE_TEST") != "1":
         raise SystemExit("This harness is only for an isolated CI Compose stack, not production.")
@@ -80,7 +108,8 @@ def main():
     subprocess.run(["docker", "compose", "restart", "backend"], check=True)
     wait_ready()
     assert request("/v1/auth/me", token=token, expected=401)
-    print("Compose passed: assets, auth, simulated fills, fees/PnL, replay, CSV, restart persistence, kill switch, durable logout.")
+    verify_rate_limit_through_proxy()
+    print("Compose passed: assets, auth, simulated fills, fees/PnL, replay, CSV, restart persistence, kill switch, durable logout, per-client rate limit behind the proxy.")
 
 
 if __name__ == "__main__":
