@@ -199,6 +199,7 @@ def test_only_the_documented_routes_are_public():
 def test_every_route_enforces_its_scopes_for_every_role(monkeypatch):
     from app.auth import ROLE_SCOPES
     monkeypatch.setenv("M1_AUTH_SECRET", SECRET)
+    monkeypatch.setenv("M1_API_RATE_PER_MINUTE", "100000")  # the matrix sends hundreds of requests
     import socket
     network = []
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: network.append(a) or (_ for _ in ()).throw(OSError("blocked")))
