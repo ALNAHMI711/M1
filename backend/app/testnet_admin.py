@@ -11,6 +11,8 @@ from .testnet_settings import (activate_testnet, apply_migrations, credentials_s
  delete_credentials, get_settings, load_credentials_for_testnet, load_master_key,
  mark_credentials_test_failed, mark_credentials_test_passed, recent_testnet_audit, save_credentials, update_settings)
 
+from .testnet_risk import RiskDataError, get_risk_limits, set_risk_limits
+
 logger=logging.getLogger(__name__)
 
 @asynccontextmanager
@@ -55,6 +57,29 @@ def write_settings(payload:TestnetSettingsInput,user=Security(current_user,scope
     except ValueError as exc:
         reason=str(exc); status=409 if reason=="testnet_activation_requires_owner_review" else 422
         raise HTTPException(status_code=status,detail=reason) from None
+
+class TestnetRiskLimitsInput(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    capital_limit:str=Field(min_length=1,max_length=32)
+    max_risk_per_trade_pct:str=Field(min_length=1,max_length=32)
+    max_daily_loss_pct:str=Field(min_length=1,max_length=32)
+    max_open_risk_pct:str=Field(min_length=1,max_length=32)
+    max_asset_exposure_pct:str=Field(min_length=1,max_length=32)
+    max_market_exposure_pct:str=Field(min_length=1,max_length=32)
+    max_open_positions:int=Field(ge=1,le=100,strict=True)
+
+@router.get("/v1/admin/settings/testnet/risk-limits")
+def read_risk_limits(user=Security(current_user,scopes=["trading:admin"])):
+    limits=get_risk_limits()
+    return {"configured":limits is not None,"limits":limits}
+
+@router.put("/v1/admin/settings/testnet/risk-limits")
+def write_risk_limits(payload:TestnetRiskLimitsInput,user=Security(current_user,scopes=["trading:admin"])):
+    try:
+        limits=set_risk_limits(payload.model_dump(),actor=user.username)
+    except RiskDataError as exc:
+        raise HTTPException(status_code=422,detail=str(exc)) from None
+    return {"configured":True,"limits":limits}
 
 @router.get("/v1/admin/settings/testnet/credentials/status")
 def read_credentials_status(user=Security(current_user,scopes=["trading:admin"])):

@@ -13,7 +13,7 @@ argon2-cffi==25.1.0
     # via pwdlib
 argon2-cffi-bindings==26.1.0
     # via argon2-cffi
-certifi==2026.7.22
+certifi==2026.10.18
     # via
     #   httpcore
     #   httpx
@@ -43,7 +43,7 @@ idna==3.20
     #   httpx
 iniconfig==2.3.1
     # via pytest
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
     # via fastapi
 packaging==26.3
     # via pytest

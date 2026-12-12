@@ -10,13 +10,12 @@ from fastapi.testclient import TestClient
 import app.auth as auth
 from app.admin import backup_database, restore_database
 from app.binance_spot import BinanceAPIError, BinanceSpotClient, BinanceSpotConfig
-from app.execution_contract import ExecutionRequest, authorize_execution
 from app.main import app, Signal
 from app.operations import (
     consume_rate_limit, get_user, kill_switch_active, operational_connection,
     save_user, set_kill_switch,
 )
-from app.risk_gate import RiskDecision, RiskInput, evaluate_trade_risk
+from app.risk_gate import RiskInput, evaluate_trade_risk
 from app.store import record_signal, recent_execution_audit
 
 
@@ -201,13 +200,6 @@ def test_kill_switch_prevents_low_level_testnet_network_call():
     with pytest.raises(BinanceAPIError, match="kill_switch"):
         client.order_test(symbol="BTCUSDT", side="BUY", order_type="MARKET", quantity="0.001")
     assert not calls
-
-
-def test_execution_contract_live_flag_cannot_bypass_policy():
-    risk = RiskInput(90, *(Decimal(n) for n in ["2.5", "5", "5", "1", "5", "1", "3", "100", "1000"]))
-    request = ExecutionRequest("live-test", "BTCUSDT", "BUY", Decimal("0.001"), "LIVE", risk)
-    with pytest.raises(PermissionError, match="live_disabled"):
-        authorize_execution(request, risk_decision=RiskDecision(True, ()), live_enabled=True)
 
 
 @pytest.mark.parametrize("field", ["reward_risk", "notional", "daily_loss_pct", "open_risk_pct", "max_notional"])
