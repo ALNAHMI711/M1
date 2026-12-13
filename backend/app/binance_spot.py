@@ -75,6 +75,7 @@ class BinanceSpotClient:
             ("GET", "/api/v3/ping"), ("GET", "/api/v3/exchangeInfo"),
             ("GET", "/api/v3/account"), ("GET", "/api/v3/order"),
             ("GET", "/api/v3/openOrders"), ("GET", "/api/v3/avgPrice"),
+            ("GET", "/api/v3/ticker/bookTicker"),
             ("POST", "/api/v3/order/test"),
         }
         if os.getenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "false").lower() == "true":
@@ -160,6 +161,9 @@ class BinanceSpotClient:
     def open_orders(self, *, symbol: str | None = None) -> Any:
         params = {"symbol": symbol.upper()} if symbol else None
         return self._request("GET", "/api/v3/openOrders", params, signed=True)
+
+    def book_ticker(self, *, symbol: str) -> Any:
+        return self._request("GET", "/api/v3/ticker/bookTicker", {"symbol": symbol.upper()})
 
     def average_price(self, *, symbol: str) -> Any:
         return self._request("GET", "/api/v3/avgPrice", {"symbol": symbol.upper()})

@@ -14,6 +14,8 @@ def reserve(monkeypatch, tmp_path, client_order_id="test-submit-001"):
     monkeypatch.setenv("M1_TESTNET_MAX_NOTIONAL", "25")
     from app.testnet_settings import apply_migrations
     apply_migrations()
+    from risk_fixtures import configure_risk_limits
+    configure_risk_limits()
     with store.connection() as conn:
         conn.execute("""UPDATE app_settings SET enabled=1,credentials_test_passed=1,manual_approval=1,
             allowed_symbols_json='["BTCUSDT"]',max_order_notional='20',max_daily_notional='50' WHERE id=1""")
@@ -63,6 +65,9 @@ class FakeClient:
         }
         self.preflight_calls = []
         self.calls = []
+
+    def book_ticker(self, *, symbol):
+        return {"symbol": symbol, "bidPrice": "99.9", "askPrice": "100"}
 
     def order_submission_preflight(self, **kwargs):
         self.preflight_calls.append(kwargs)
@@ -165,3 +170,15 @@ def test_submission_orchestrator_rejects_admin_disabled_before_preflight(monkeyp
         submit_reserved_spot_testnet_order(client, "test-submit-001")
     assert client.preflight_calls == []
     assert client.calls == []
+
+
+def test_risk_refusal_happens_before_any_transport_call(monkeypatch, tmp_path):
+    monkeypatch.setenv("M1_TESTNET_ORDER_SUBMISSION_ENABLED", "true")
+    reserve(monkeypatch, tmp_path)
+    with store.connection() as conn:
+        conn.execute("DELETE FROM testnet_risk_limits")
+    client = FakeClient()
+    with pytest.raises(SpotTestnetSubmissionError, match="risk_limits_not_configured"):
+        submit_reserved_spot_testnet_order(client, "test-submit-001")
+    assert client.calls == []
+    assert store.get_execution_order("test-submit-001")["status"] == "SUBMITTING"
