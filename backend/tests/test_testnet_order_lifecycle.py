@@ -68,3 +68,23 @@ def test_released_allocation_can_be_used_again():
     assert not reserve_daily_notional(client_order_id="b", **args)
     release_daily_notional(client_order_id="a")
     assert reserve_daily_notional(client_order_id="b", **args)
+
+
+@pytest.mark.parametrize("final_status", ["FILLED", "CANCELED", "EXPIRED"])
+def test_signal_stays_used_after_the_order_finishes(final_status):
+    reserve("first")
+    with store.connection() as conn:
+        conn.execute("UPDATE execution_orders SET status=? WHERE client_order_id='first'", (final_status,))
+    with pytest.raises(ValueError, match="signal_already_has_order"):
+        reserve("second")
+    assert store.get_execution_order("second") is None
+    assert reserve("second", signal_id="signal-life-2")[0] is True  # a new signal is a new decision
+
+
+def test_only_a_rejected_order_releases_its_signal():
+    reserve("first")
+    with store.connection() as conn:
+        conn.execute("UPDATE execution_orders SET status='REJECTED' WHERE client_order_id='first'")
+    assert reserve("second")[0] is True
+    with pytest.raises(ValueError, match="signal_already_has_order"):
+        reserve("third")

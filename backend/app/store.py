@@ -178,7 +178,9 @@ def record_execution_order(
     with connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if mode == "TESTNET" and market == "SPOT" and status == "SUBMITTING":
-            # One signal may produce one live intent, whatever client ID is used.
+            # One signal = one order for its whole life, whatever client ID is used.
+            # Only a REJECTED order releases the signal; a FILLED, CANCELED or EXPIRED
+            # one does not, so a new attempt needs a new signal and a fresh risk decision.
             other = conn.execute(
                 """SELECT 1 FROM execution_orders
                    WHERE signal_id=? AND mode='TESTNET' AND market='SPOT'
