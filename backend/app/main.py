@@ -397,8 +397,19 @@ def binance_spot_order_submit(
 @app.post("/v1/binance/spot/recover")
 def binance_spot_recover(include_quarantined: bool = False, user=Security(current_user, scopes=["control:write"])):
     """Reconcile pending Spot state; this endpoint never places an order."""
+    # Reconcile with the same encrypted credentials used for submission. Fail
+    # before touching local order state when they cannot be loaded.
+    from .testnet_settings import load_credentials_for_testnet
     try:
-        client = BinanceSpotClient(BinanceSpotConfig.from_env(testnet=True))
+        api_key, api_secret = load_credentials_for_testnet()
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured") from None
+    if not api_key or not api_secret:
+        raise HTTPException(status_code=503, detail="testnet_credentials_not_configured")
+    try:
+        client = BinanceSpotClient(BinanceSpotConfig(
+            api_key=api_key, api_secret=api_secret, base_url="https://testnet.binance.vision",
+        ))
         result = recover_spot_orders(client, include_quarantined=include_quarantined)
     except BinanceAPIError as exc:
         raise HTTPException(status_code=502, detail="binance_recovery_failed") from exc
