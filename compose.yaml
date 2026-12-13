@@ -12,6 +12,8 @@ services:
       M1_DB_PATH: /data/m1.sqlite3
       M1_TESTNET_ENCRYPTION_KEY_FILE: /run/secrets/m1_testnet_encryption_key
       M1_ALLOWED_HOSTS: localhost,127.0.0.1,backend
+      # Only the web container may state the real client address.
+      M1_TRUSTED_PROXIES: ${M1_PROXY_IP:-172.30.250.10}
     volumes:
       - m1-data:/data
     expose:
@@ -26,6 +28,9 @@ services:
       context: .
       dockerfile: deploy/Frontend.Dockerfile
     restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: ${M1_PROXY_IP:-172.30.250.10}
     environment:
       M1_SITE_ADDRESS: ${M1_SITE_ADDRESS:?Set M1_SITE_ADDRESS to a public DNS hostname}
     ports:
@@ -38,6 +43,14 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${M1_SUBNET:-172.30.250.0/24}
+          # Dynamic addresses come from the upper half, so the proxy IP stays free.
+          ip_range: ${M1_IP_RANGE:-172.30.250.128/25}
 
 secrets:
   m1_testnet_encryption_key:
