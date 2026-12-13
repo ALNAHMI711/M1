@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .binance_spot import BinanceAPIError, BinanceSpotClient
+from .operations import kill_switch_active
 from .order_idempotency import order_request_fingerprint
 from .store import (
     apply_order_state,
@@ -137,6 +138,10 @@ def submit_reserved_spot_testnet_order(
         client_order_id=client_order_id, notional=amount, daily_limit=daily_limit
     ):
         raise SpotTestnetSubmissionError("testnet_daily_notional_limit")
+
+    # The exchange checks above take network time; honour a stop set meanwhile.
+    if kill_switch_active():
+        raise SpotTestnetSubmissionError("testnet_risk_rejected:kill_switch")
 
     if not claim_spot_testnet_order_submission(
         client_order_id, request_fingerprint=order["request_fingerprint"]

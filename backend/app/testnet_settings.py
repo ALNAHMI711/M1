@@ -285,3 +285,10 @@ def reserve_daily_notional(*, client_order_id: str, notional: Decimal, daily_lim
         c.execute("INSERT INTO testnet_daily_reservations(client_order_id,trade_day,notional) VALUES(?,?,?)",
                   (client_order_id, day, format(notional, "f")))
         return True
+
+
+def release_daily_notional(*, client_order_id: str) -> None:
+    """Return the allocation of an order that was never sent to the exchange."""
+    apply_migrations()
+    with connection() as c:
+        c.execute("DELETE FROM testnet_daily_reservations WHERE client_order_id=?", (client_order_id,))
